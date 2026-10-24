@@ -1,0 +1,52 @@
+# Python environments and caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Local tools, reference material and development archives
+/.workbuddy/
+/.codex/
+/.agents/
+/.idea/
+/.vscode/
+/_ref/
+/backups/
+/trash/
+/e7Helper-刷书签-复刻方案.md
+
+# Generated executables, builds and UI previews
+/build*/
+/dist*/
+/out/
+/release/
+/gui/build*/
+/gui/dist*/
+/gui/previews/
+/gui/ui_*.png
+/gui/onboard_p*.png
+/gui/icon_preview.png
+
+# Personal settings, runtime records and isolated test data
+config.json
+.env
+.env.*
+!.env.example
+/logs/
+/diagnostics/
+/legacy/
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+selftest_*.txt
+/gui/test_data*/
+/.test-data/
+*.dmp
+*.lnk
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,172 @@
+"""停止路径回归测试；不连接模拟器或游戏。"""
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtWidgets
+
+from bot.bot import BookmarkBot, BotStopped
+from bot.device import Device
+from gui import gui_qt
+
+
+class StopTests(unittest.TestCase):
+    def test_stop_before_bot_is_created(self):
+        event = threading.Event()
+        status = []
+        app = SimpleNamespace(
+            _is_running=True, _stopped_by_user=False, _stop_event=event,
+            bot=None, _set_run_chip=lambda *args: status.append(args),
+            _append_log=lambda line: status.append(line),
+        )
+
+        gui_qt.App._stop(app)
+
+        self.assertTrue(event.is_set())
+        self.assertTrue(app._stopped_by_user)
+        self.assertTrue(status)
+
+    def test_worker_early_stop_never_opens_device(self):
+        event = threading.Event()
+        event.set()
+        done, logs = [], []
+        app = self._fake_app(done, logs)
+
+        with patch.object(gui_qt, "Device", side_effect=AssertionError("device opened")):
+            gui_qt.App._worker(app, 0, True, event)
+
+        self.assertEqual(done, [None])
+        self.assertIn("[stop] 用户停止", logs)
+
+    def test_early_stop_restores_gui_buttons(self):
+        qtapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        class FakeDevice:
+            def __init__(self, **kwargs):
+                self.stop_event = None
+
+            def is_running(self):
+                self.stop_event.wait(1)
+                return False
+
+        with patch.object(gui_qt, "load_config", return_value={"onboarded": True}), \
+             patch.object(gui_qt.App, "_check_env_bg", lambda self: None), \
+             patch.object(gui_qt, "Device", FakeDevice):
+            win = gui_qt.App()
+            try:
+                win._spawn(0, True)
+                win._stop()
+                deadline = time.monotonic() + 2
+                while win._is_running and time.monotonic() < deadline:
+                    qtapp.processEvents()
+                    time.sleep(0.01)
+                self.assertFalse(win._is_running)
+                self.assertTrue(win.btn_dry.isEnabled())
+            finally:
+                win.close()
+
+    def test_dry_run_stop_reports_completion(self):
+        event = threading.Event()
+        done, logs = [], []
+        app = self._fake_app(done, logs)
+
+        class FakeDevice:
+            stop_event = None
+
+            def __init__(self, **kwargs):
+                pass
+
+            def is_running(self):
+                return True
+
+            def connect(self):
+                return True
+
+        class FakeBot:
+            def __init__(self, dev, points, cfg, log, on_game_up):
+                self.dev = dev
+
+            def ensure_ready(self):
+                event.set()
+                raise BotStopped()
+
+        with patch.object(gui_qt, "Device", FakeDevice), \
+             patch.object(gui_qt, "BookmarkBot", FakeBot):
+            gui_qt.App._worker(app, 0, True, event)
+
+        self.assertEqual(done, [None])
+        self.assertIsNone(app.bot)
+        self.assertIn("[stop] 用户停止", logs)
+
+    def test_bot_reuses_preexisting_stop_event(self):
+        event = threading.Event()
+        event.set()
+        dev = SimpleNamespace(stop_event=event)
+        with tempfile.TemporaryDirectory() as directory:
+            bot = BookmarkBot(dev, str(Path(__file__).resolve().parents[1] /
+                                       "point_2026.lua"),
+                              cfg={"save_dir": directory}, log=lambda line: None)
+            self.assertIs(bot._stop, event)
+            with self.assertRaises(BotStopped):
+                bot._check_stop()
+
+    def test_stop_during_foreground_wait_does_not_launch_game(self):
+        event = threading.Event()
+        bot = BookmarkBot.__new__(BookmarkBot)
+        bot._stop = event
+        bot.log = lambda line: None
+
+        def wait_foreground(pkg, timeout):
+            event.set()
+            return False
+
+        bot.dev = SimpleNamespace(
+            wait_foreground=wait_foreground,
+            is_running=lambda: self.fail("stopped bot tried to launch game"),
+        )
+        with self.assertRaises(BotStopped):
+            bot.ensure_ready()
+
+    def test_stop_before_enter_shop_does_not_tap(self):
+        bot = BookmarkBot.__new__(BookmarkBot)
+        bot._stop = threading.Event()
+        bot._stop.set()
+        bot.in_lobby = lambda: self.fail("stopped bot checked lobby")
+        with self.assertRaises(BotStopped):
+            bot.enter_shop()
+
+    def test_device_launch_wait_observes_stop(self):
+        event = threading.Event()
+        dev = Device.__new__(Device)
+        dev.stop_event = event
+        dev.index = 0
+        dev.log = lambda line: None
+        dev._run_mgr = lambda args, timeout: event.set()
+        dev.is_running = lambda: self.fail("stop should precede status polling")
+
+        self.assertFalse(dev.launch(timeout=12))
+
+    @staticmethod
+    def _fake_app(done, logs):
+        return SimpleNamespace(
+            _cfg={}, bot=None,
+            bridge=SimpleNamespace(
+                done_sig=SimpleNamespace(emit=done.append),
+                log_sig=SimpleNamespace(emit=logs.append),
+                env_sig=SimpleNamespace(emit=lambda value: None),
+            ),
+            var_ref=SimpleNamespace(isChecked=lambda: False),
+            _log=logs.append,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
