@@ -19,6 +19,7 @@ env/
 /e7Helper-刷书签-复刻方案.md
 
 # Generated executables, builds and UI previews
+# Keep legacy output patterns excluded if older local commands are used again.
 /build*/
 /builds/
 /dist*/

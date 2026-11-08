@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_LINE = (3, 9)
-LOCK_NAME = "requirements-maintenance.txt"
+LOCK_NAME = "requirements.txt"
 
 
 def stamp():
