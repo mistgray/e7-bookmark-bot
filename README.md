@@ -9,15 +9,19 @@
 
 ### 从源码启动
 
-安装 Python（推荐 3.11）及 MuMu 模拟器，在 PowerShell 中执行：
+安装 64 位 Python 及 MuMu 模拟器。当前维护基线为 Python 3.9，在 PowerShell 中执行：
 
 ```powershell
 git clone https://github.com/mistgray/e7-bookmark-bot.git
 cd e7-bookmark-bot
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup.ps1
 .\.venv\Scripts\python.exe gui\gui_qt.py
 ```
+
+安装入口会创建项目 `.venv`，按 `requirements-maintenance.txt` 安装固定版本。Python 不在 PATH 时，可给 `setup.ps1` 传入 `-Python <python.exe的路径>`。
+已有离线安装包时，可传入 `-Wheelhouse <安装包文件夹>`，使用相同的固定版本清单安装。
+
+一键回归检查：`powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test.ps1`。测试使用独立源码副本和数据目录，报告保存在 `builds/test-*/`。
 
 首次启动按引导设置：模拟器分辨率 **1280×720 / DPI 240**，关闭「大厅观赏模式」，大厅使用咖啡馆主题。游戏账号需先手动登录；之后助手可以自行启动模拟器和游戏。
 
@@ -28,11 +32,10 @@ python -m venv .venv
 在项目根目录执行：
 
 ```powershell
-cd gui
-..\.venv\Scripts\python.exe -m PyInstaller E7BookmarkBot.spec --noconfirm --distpath ..\dist --workpath ..\build
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ```
 
-生成文件位于 `dist/E7BookmarkBot/`。分发时需保留整个文件夹，不能只复制其中的 exe。
+打包先运行回归测试，再构建及执行程序自检；通过后产物位于 `builds/build-*/dist/E7BookmarkBot/`，包含源码提交号、源码校验值、依赖版本和验证结果。每次使用独立目录，现有 `release/` 保留。默认要求源码已提交，本地开发预览可加 `-AllowDirty`，产物会标记含未提交修改。分发时需保留整个文件夹，不能只复制其中的 exe。
 
 > 状态: **核心流程与稳定性机制已完成, 实机验证通过**。
 > 待验证: 奖牌 pattern 实战命中 (需刷到一次)、长时挂机稳定性、服务器真实掉线恢复。

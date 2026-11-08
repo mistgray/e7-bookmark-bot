@@ -20,6 +20,7 @@ env/
 
 # Generated executables, builds and UI previews
 /build*/
+/builds/
 /dist*/
 /out/
 /release/
