@@ -7,13 +7,13 @@ device.py —— 设备层: MuMu 模拟器控制 + adb 自愈
     - adb 连接管理 (带自愈: 掉线自动重建)
     - 截图 (screencap)
     - 点击(带随机抖动) / 滑动 / 按键
-    - 所有 sleep 均随机化 (防行为特征)
+    - 设备等待与停止请求协调
 
 设计要点 (来自实测教训):
-    1. adb 会频繁掉线 → 每次操作前检查, 失败自动重建连接
+    1. 截图成功直接使用；失败后检查连接，按需重连
     2. 使用独立 adb server 端口, 避免与 MuMu 自带 adb 抢 5037
     3. 点击坐标加 ±3~8px 抖动, 消除像素级重合特征
-    4. 固定 sleep 一律换成随机区间
+    4. 重连等待可被停止请求打断；游戏动作等待由核心管理
 """
 
 import os
@@ -21,7 +21,6 @@ import io
 import json
 import random
 import re
-import os
 import subprocess
 import time
 from pathlib import Path
@@ -60,8 +59,11 @@ class Device:
         if not self.mgr:
             raise RuntimeError("未找到 MuMuManager.exe, 请用 --mumu-dir 指定 nx_main 目录")
         self.serial = None
+        self._png_fallback_notified = False
         self._adb_env = dict(os.environ)
         self._adb_env["ANDROID_ADB_SERVER_PORT"] = ADB_SERVER_PORT
+        self._native_capture = None
+        self._fast_capture_attempted = False
 
     # -------------------------------------------------- 定位与实例管理
 
@@ -127,16 +129,21 @@ class Device:
 
     # -------------------------------------------------- adb 连接 (自愈)
 
-    def _adb(self, args, timeout=40, binary=False):
+    def _adb_result(self, args, timeout=40):
+        """保留命令成功状态与原始输出，供截图失败时判断后续动作。"""
         if not self.adb_path:
             raise RuntimeError("adb.exe 不存在")
         try:
             p = subprocess.run([str(self.adb_path)] + args, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=timeout, env=self._adb_env,
                                creationflags=_NO_WINDOW)
-            return (p.stdout if binary else p.stdout.decode("utf-8", "replace"))
+            return p.returncode == 0, p.stdout
         except subprocess.TimeoutExpired:
-            return b"" if binary else ""
+            return False, b""
+
+    def _adb(self, args, timeout=40, binary=False):
+        _, output = self._adb_result(args, timeout)
+        return output if binary else output.decode("utf-8", "replace")
 
     def connect(self):
         """建立 adb 连接。返回 True/False。"""
@@ -148,61 +155,181 @@ class Device:
         return ok
 
     def heal(self):
-        """自愈: 重建 adb 连接。实测 adb 会频繁掉线, 这是必须的。"""
+        """最多三轮重建 ADB 连接；等待期间响应停止。"""
+        if self._stop_requested():
+            return False
         self.log("[device] 正在重新连接模拟器 ...")
         for _ in range(3):
+            if self._stop_requested():
+                return False
             self._adb(["disconnect"], timeout=20)
+            if self._stop_requested():
+                return False
             self._adb(["kill-server"], timeout=20)
-            time.sleep(1)
+            if self._stop_sleep(1):
+                return False
             self._adb(["start-server"], timeout=30)
-            time.sleep(1)
+            if self._stop_sleep(1):
+                return False
             self._adb(["connect", self.serial], timeout=30)
-            time.sleep(3)
+            if self._stop_sleep(3):
+                return False
             if self._alive():
-                self.log("[device] 模拟器连接已恢复")
-                return True
+                if not self._stop_requested():
+                    self.log("[device] 模拟器连接已恢复")
+                    return True
+                return False
+        if not self._stop_requested():
+            self.log("[device] 重连 3 轮未成功")
         return False
 
     def _alive(self):
-        out = self._adb(["-s", self.serial, "shell", "echo ok"], timeout=25)
-        return "ok" in out
+        success, output = self._adb_result(["-s", self.serial, "shell", "echo ok"], timeout=25)
+        return success and any(line.strip() == b"ok" for line in output.splitlines())
 
     def _ensure(self):
         """确保连接可用, 不可用则自愈。"""
         if self.serial and self._alive():
             return True
-        if not self.serial and not self.connect():
-            return self.heal()
+        if not self.serial and self.connect():
+            return True
         return self.heal()
 
     # -------------------------------------------------- 基础操作
 
+    @property
+    def fast_capture_active(self):
+        return getattr(self, "_native_capture", None) is not None
+
+    def start_fast_capture(self, retry=False):
+        """在刷取线程启用；仅由核心在商店恢复并核对结果后显式重连。"""
+        if self._stop_requested():
+            return False
+        if self.fast_capture_active:
+            return True
+        if getattr(self, "_fast_capture_attempted", False) and not retry:
+            return False
+        self._fast_capture_attempted = True
+        capture = None
+        try:
+            from .capture import MuMuCapture
+            capture = MuMuCapture(self.mgr.parent, self.index, GAME_PKG)
+            image = capture.read()
+            if image.size != (1280, 720):
+                raise RuntimeError("快速刷取需要 1280×720 分辨率")
+            if self._stop_requested():
+                capture.close()
+                return False
+            self._native_capture = capture
+            self.log("[device] 已启用 MuMu 快速截图")
+            return True
+        except Exception as error:
+            if capture is not None:
+                capture.close()
+            self.log("[device] 快速截图不可用，使用普通截图: %s" % error)
+            return False
+
+    def close(self):
+        """由设备使用线程收尾；重复调用不会重复释放。"""
+        capture = getattr(self, "_native_capture", None)
+        self._native_capture = None
+        if capture is not None:
+            capture.close()
+
     def screenshot(self):
-        """截图, 返回 PIL Image (RGB) 或 None。
-        主路径: raw RGBA 直传 (免设备端 PNG 编码, 实测 620ms -> ~250ms);
-        回退: PNG 路径 (raw 解析失败时自动降级)。"""
-        if not self._ensure():
+        if self._stop_requested():
             return None
-        for _ in range(3):
-            raw = self._adb(["-s", self.serial, "exec-out", "screencap"],
-                            timeout=90, binary=True)
-            img = self._parse_raw_screencap(raw)
+        if self.fast_capture_active:
+            try:
+                image = self._native_capture.read()
+                if image.size != (1280, 720):
+                    raise RuntimeError("快速截图分辨率改变")
+                return None if self._stop_requested() else image
+            except Exception as error:
+                self.close()
+                self.log("[device] 快速截图中断，切换普通截图: %s" % error)
+        return self._screenshot_adb()
+
+    def _screenshot_adb(self):
+        """截图, 返回 PIL Image (RGB) 或 None。
+        已连接时直接读取 raw；失败后才检查连接，按需重连或尝试 PNG。
+        同次截图最多一组重连；PNG 最多三次读取。"""
+        if self._stop_requested():
+            return None
+        recovery_used = False
+
+        def reconnect():
+            nonlocal recovery_used
+            if self._stop_requested() or recovery_used:
+                return False
+            recovery_used = True
+            return self.heal() and not self._stop_requested()
+
+        def read_raw():
+            success, data = self._adb_result(["-s", self.serial, "exec-out", "screencap"], timeout=90)
+            if self._stop_requested() or not success:
+                return None
+            return self._parse_raw_screencap(data)
+
+        if not self.serial:
+            connected = self.connect()
+            if self._stop_requested() or (not connected and not reconnect()):
+                return None
+
+        img = read_raw()
+        if img is not None:
+            return img
+        if self._stop_requested():
+            return None
+        if not self._alive():
+            if not reconnect():
+                return None
+            # 重连成功后给直接取图一次机会，不再重复开启重连流程。
+            img = read_raw()
             if img is not None:
                 return img
-            self.heal()
-        # 回退: 原 PNG 路径
-        from PIL import Image
-        for _ in range(3):
-            data = self._adb(["-s", self.serial, "exec-out", "screencap", "-p"],
-                             timeout=90, binary=True)
-            if data[:8] == b"\x89PNG\r\n\x1a\n":
-                return Image.open(io.BytesIO(data)).convert("RGB")
-            if data and data[:8] != b"\x89PNG\r\n\x1a\n":
-                fixed = data.replace(b"\r\n", b"\n")
-                if fixed[:8] == b"\x89PNG\r\n\x1a\n":
-                    return Image.open(io.BytesIO(fixed)).convert("RGB")
-            self.heal()
+            if self._stop_requested() or not self._alive():
+                return None
+
+        if self._stop_requested():
+            return None
+        if not getattr(self, "_png_fallback_notified", False):
+            self.log("[device] 直接截图未成功, 尝试 PNG 截图")
+            self._png_fallback_notified = True
+        for attempt in range(3):
+            if self._stop_requested():
+                return None
+            success, data = self._adb_result(
+                ["-s", self.serial, "exec-out", "screencap", "-p"], timeout=90)
+            if self._stop_requested():
+                return None
+            img = self._parse_png_screencap(data) if success else None
+            if img is not None:
+                return img
+            if self._stop_requested():
+                return None
+            # 已无剩余读取机会时不再做没有后续用途的重连。
+            if attempt == 2:
+                break
+            if not self._alive() and not reconnect():
+                return None
+        self.log("[device] PNG 截图未成功, 本次截图结束")
         return None
+
+    @staticmethod
+    def _parse_png_screencap(data):
+        """校验、解码 PNG；格式错误视为本次取图失败。"""
+        from PIL import Image
+        signature = b"\x89PNG\r\n\x1a\n"
+        if not data.startswith(signature):
+            data = data.replace(b"\r\n", b"\n")
+        if not data.startswith(signature):
+            return None
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                return image.convert("RGB")
+        except (OSError, ValueError, EOFError):
+            return None
 
     @staticmethod
     def _parse_raw_screencap(raw):
@@ -268,6 +395,10 @@ class Device:
             if "/" in tok and "." in tok.split("/")[0]:
                 return tok.split("/")[0]
         return ""
+
+    def _stop_requested(self):
+        ev = getattr(self, "stop_event", None)
+        return ev is not None and ev.is_set()
 
     def _stop_sleep(self, seconds):
         """可中断 sleep: stop_event 置位时立即返回 True (否则睡满 seconds)。"""

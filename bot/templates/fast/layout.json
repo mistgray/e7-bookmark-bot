@@ -1,0 +1,45 @@
+{
+  "resolution": [
+    1280,
+    720
+  ],
+  "calibrated_on": "2026-11-09",
+  "game": "com.zlongame.cn.epicseven",
+  "top_button_offsets": [
+    [
+      2,
+      11
+    ],
+    [
+      2,
+      11
+    ],
+    [
+      2,
+      11
+    ],
+    [
+      2,
+      11
+    ]
+  ],
+  "bottom_button_offsets": [
+    [
+      2,
+      12
+    ],
+    [
+      2,
+      12
+    ],
+    [
+      2,
+      12
+    ],
+    [
+      2,
+      12
+    ]
+  ],
+  "source": "Native-capture and purchase experiments; fixed Chinese game UI, DPI 240."
+}

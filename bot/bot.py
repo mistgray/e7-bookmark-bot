@@ -33,12 +33,17 @@ from .device import Device, rand_sleep, GAME_PKG
 from .vision import Vision, load_points, rgb
 from . import paths
 from .records import APP_VERSION, now, save_incident
+from .fast_shop import FastShop, FastFlowError
 
 
 class BotStopped(BaseException):
     """用户请求停止 (UI 停止按钮 / Ctrl+C 统一走协作式停止标志)。
     继承 BaseException: run() 内层的 except Exception 不会拦截它
     (与 KeyboardInterrupt 同机制), 保证能穿透到 run() 顶层正常结算。"""
+
+
+class ScanIncomplete(Exception):
+    """当前列表扫描未完成，须恢复位置后重扫。"""
 
 # 目标物: 只买神秘奖牌 + 誓约书签 (友情书签当前版本已废弃)
 TARGETS_ALL = ["mul_神秘奖牌", "mul_誓约书签"]
@@ -54,6 +59,7 @@ REFRESH_POPUP = "cmp_国服神秘商店购买确认"
 ANNOUNCE = "cmp_公告界面"
 HEALTH = "cmp_健康忠告"
 DAILY_SIGNIN = "cmp_每日签到"
+COLLAB_SIGNIN = "cmp_联动签到"
 # 断线提示不用 cmp: 半透明混色导致文字色随背景变化 (用户指出), 改用模板 disconnect
 
 # 已知弹窗 → 关闭方式 (弹窗清扫层用, 幂等)
@@ -100,6 +106,7 @@ class BookmarkBot:
             "save_dir": None,
             "soft_recover_deadline": 120,
             "ref_enabled": False,        # 调试-计数友情点数 (购买→取消), 默认关
+            "fast_mode": True,
         }
         if cfg:
             self.cfg.update(cfg)
@@ -121,6 +128,120 @@ class BookmarkBot:
         self._stop = self.dev.stop_event if self.dev.stop_event is not None else threading.Event()
         # GUI 在设备启动前就建立停止标志; 构造 bot 时必须沿用, 不能丢掉已发出的停止请求。
         self.dev.stop_event = self._stop  # 注入设备层: 启动游戏等长等待也可被打断
+        self._fast = None
+        self._pending_refresh = None
+        self._fast_resume_pending = False
+        self._fast_blocked = False
+        self._fast_failures = 0
+        self._fast_resumed_at = None
+
+    def _start_fast_mode(self, recovering=False):
+        if (not self.cfg.get("fast_mode") or self._fast_blocked
+                or not callable(getattr(self.dev, "start_fast_capture", None))):
+            return False
+        self._check_stop()
+        try:
+            fast = FastShop(self)
+            if fast.activate(reconnect=recovering):
+                self._fast = fast
+                if recovering:
+                    self._fast_resumed_at = self.stats.refreshes
+                    self.log("[ok] 商店与天空石数量已核对，快速刷取已重新开启")
+                else:
+                    self.log("[ok] 快速刷取已开启；发现目标后等待并重新确认再购买")
+                return True
+            self.log("[!] 快速刷取%s未成功，本局继续使用普通模式" % (
+                "重新开启" if recovering else "开启"))
+        except Exception as error:
+            self.log("[!] 快速刷取%s失败，本局使用普通模式: %s" % (
+                "恢复" if recovering else "开启", error))
+        self._close_capture()
+        self._fast_blocked = True
+        self._fast_resume_pending = False
+        return False
+
+    def _resume_fast_mode(self):
+        if not self._fast_resume_pending or self._fast_blocked or self._pending_refresh is not None:
+            return
+        self._check_stop()
+        if self.v.img is None or not self.shop_ready():
+            return
+        self._fast_resume_pending = False
+        self._start_fast_mode(recovering=True)
+
+    def _close_capture(self):
+        close = getattr(self.dev, "close", None)
+        if callable(close):
+            close()
+
+    def _disable_fast_mode(self, reason):
+        fast = self._fast
+        # 接口仍可读，或普通截图明确显示游戏离开商店时，可先恢复后重连。
+        # 接口在正常商店中失效、非预期异常，以及恢复后再次失败，本局不再尝试。
+        retryable = (isinstance(reason, FastFlowError) and
+                     (self.dev.fast_capture_active or
+                      (self.v.img is not None and not self.shop_ready())))
+        self._fast_failures += 1
+        self._fast_resume_pending = retryable and self._fast_failures < 2 and not self._fast_blocked
+        if not self._fast_resume_pending:
+            self._fast_blocked = True
+        self._close_capture()
+        if fast is not None:
+            # 界面可能正在重启，保留待核实结果，先交给完整恢复流程。
+            fast.observe_refresh()
+            if fast.pending is not None:
+                self._pending_refresh = fast
+        self._fast = None
+        # 失去快速到位判断后，当前帧可能还在下半屏或动画中。
+        # 让 run() 先恢复并归顶，不能直接把它当作顶屏开始普通扫描。
+        if self.v.img is not None:
+            self._previous_frame = (self.v.img, self._frame_at)
+        self.v.clear_frame()
+        self._last_region = None
+        if self._fast_resume_pending:
+            self.log("[!] 快速刷取暂时中断，将先恢复游戏并重新扫描商品: %s" % reason)
+        else:
+            self.log("[!] 快速刷取已回退普通模式，本局不再自动开启: %s" % reason)
+        if self._pending_refresh is not None:
+            self.log("[refresh] 上一次刷新结果尚未确认，恢复游戏后将核对天空石数量")
+
+    def _confirm_recovered_refresh(self, timeout=8):
+        """回到商店后核实中断前的刷新，再恢复购买或发出新的刷新。"""
+        tracker = self._pending_refresh
+        if tracker is None:
+            return True
+        before = tracker.pending["before"] if tracker.pending is not None else None
+        deadline = time.monotonic() + timeout
+        unchanged_since = None
+        last_value = None
+        while time.monotonic() < deadline:
+            self._check_stop()
+            if self.v.img is not None and self.shop_ready():
+                tracker.observe_refresh()
+                if tracker.pending is None:
+                    self._pending_refresh = None
+                    self.log("[refresh] 已确认中断前的刷新消耗 3 天空石，继续扫描本次商品")
+                    return True
+                last_value = tracker.reader.read(self.v.img)
+                if last_value == before:
+                    if unchanged_since is None:
+                        unchanged_since = time.monotonic()
+                    elif time.monotonic() - unchanged_since >= .6:
+                        tracker.pending = None
+                        tracker.balance = before
+                        self._pending_refresh = None
+                        self.log("[refresh] 恢复后天空石数量未变化，上次刷新未计数；重新扫描当前商品后继续")
+                        return True
+                else:
+                    unchanged_since = None
+            else:
+                unchanged_since = None
+            self._pause(.2)
+            self.snap()
+        quantity = "未能读取" if last_value is None else str(last_value)
+        self.end_reason = "游戏恢复后仍无法确认上一次刷新结果（天空石 %s → %s），停止本局并保留已确认统计" % (before, quantity)
+        self.log("[!] " + self.end_reason)
+        return False
 
     def request_stop(self):
         """线程安全: 请求停止。各等待循环在检查点抛出 BotStopped,
@@ -142,11 +263,11 @@ class BookmarkBot:
         if self.v.img is not None:
             self._previous_frame = (self.v.img, self._frame_at)
         # 先作废旧帧: 截图失败或抛出异常时, 后续不能沿用旧画面点击/判定。
-        self.v.img = None
-        self.v.w = self.v.h = 0
+        self.v.clear_frame()
         self._last_region = None
         img = self.dev.screenshot()
         if img is None:
+            self._check_stop()
             self.log("[!] 截图失败, 已作废旧画面")
             return False
         self.v.set_frame(img)
@@ -174,6 +295,9 @@ class BookmarkBot:
         context = {"page": self.classify_page() if self.v.img is not None else "capture_failed",
                    "last_action": self._last_action, "traceback": traceback.format_exc(),
                    "app_version": APP_VERSION}
+        tracker = self._pending_refresh or self._fast
+        if tracker is not None and tracker.pending is not None:
+            context["unconfirmed_refresh"] = dict(tracker.pending)
         try:
             destination = self.session.incident(tag, self.stats.as_dict(), frames, context) if self.session else \
                 save_incident(self._save_dir / (time.strftime("%Y%m%d-%H%M%S") + "-" + tag),
@@ -266,6 +390,11 @@ class BookmarkBot:
         return self.v.cmp(BUY_POPUP) is not None or \
                self.v.cmp(REFRESH_POPUP) is not None
 
+    def shop_ready(self):
+        """属于商店场景，且没有遮挡扫描的购买或刷新确认弹窗。"""
+        return (self.in_shop() and self.v.cmp(BUY_POPUP) is None
+                and self.v.cmp(REFRESH_POPUP) is None)
+
     def _menu_button_visible(self):
         x, y = self.p["xy"]["菜单按钮"]
         c = self.v.color_at(x, y)
@@ -283,8 +412,9 @@ class BookmarkBot:
     # ================================================================ 弹窗清扫层
 
     def _on_daily_signin(self):
-        """独立标题多点比色，避免将通用确认按钮误当成签到。"""
-        return self.v.cmp(DAILY_SIGNIN) is not None
+        """普通、联动签到分别匹配标题和面板，共用返回键关闭流程。"""
+        return (self.v.cmp(DAILY_SIGNIN) is not None or
+                self.v.cmp(COLLAB_SIGNIN) is not None)
 
     def _close_daily_signin(self):
         """当前有效画面命中签到时按返回；返回 True 表示已处理本轮。
@@ -665,6 +795,18 @@ class BookmarkBot:
             return True
         return False
 
+    def _prepare_shop(self):
+        """清理商店弹窗、归顶，再用新帧确认可开始扫描。"""
+        self._check_stop()
+        if not self.in_shop():
+            return False
+        if not self.shop_ready():
+            self.sweep_popups()
+            if not self.shop_ready():
+                return False
+        self.scroll_up()
+        return self.snap() and self.shop_ready()
+
     def ensure_ready(self):
         """确保游戏在跑、且停在秘密商店。所有异常最终都收敛到这里。
         两级恢复: 常规恢复 (限时) → 重启游戏兜底。"""
@@ -700,8 +842,7 @@ class BookmarkBot:
             #    导致首次下滑被指纹校验误判为"无效"而反复重试)
             #    in_shop 需二次确认: 启动画面的白色文字会瞬时误命中判定点
             if self.in_shop():
-                self.scroll_up()
-                if self.snap() and self.in_shop():
+                if self._prepare_shop():
                     return True
                 continue
             # 2) 先清扫已知弹窗
@@ -709,8 +850,7 @@ class BookmarkBot:
             if self.v.img is None:
                 continue
             if self.in_shop():
-                self.scroll_up()
-                if self.snap() and self.in_shop():
+                if self._prepare_shop():
                     return True
                 continue
             # 3) 掉线恢复: 完整时序 = 断线提示 → 健康忠告 → 公告 → 关X → 加载期点击进入
@@ -725,7 +865,7 @@ class BookmarkBot:
             if page == "announce":
                 # 公告明确捕获后才执行: 点X → 加载期每5s点击 → 大厅
                 self.log("[boot] 检测到公告界面, 执行掉线恢复流程 ...")
-                if self._tap_until_lobby() and self.enter_shop():
+                if self._tap_until_lobby() and self.enter_shop() and self._prepare_shop():
                     return True
                 continue
             if page == "health":
@@ -738,7 +878,7 @@ class BookmarkBot:
                 continue
             # 4) 大厅 → 进商店
             if page == "lobby":
-                if self.enter_shop():
+                if self.enter_shop() and self._prepare_shop():
                     return True
                 continue
             # 5) 其它界面 (unknown): 循环尝试返回大厅 (菜单亮→菜单; 不亮→back)
@@ -755,7 +895,8 @@ class BookmarkBot:
 
         self.save_anomaly("soft_recover_timeout")
         self.log("[boot] 常规恢复未成功, 尝试重启游戏 (恢复时限 %ds)" % self.cfg["soft_recover_deadline"])
-        if self._restart_game() and self.return_to_lobby() and self.enter_shop():
+        if (self._restart_game() and self.return_to_lobby() is True
+                and self.enter_shop() and self._prepare_shop()):
             return True
         self.save_anomaly("ensure_ready_fail")
         return False
@@ -804,22 +945,27 @@ class BookmarkBot:
         远优于旧 8 段亮度指纹 (异列表撞车率 7%, 是偶发'刷新失败'的根源)。"""
         return float(np.abs(a - b).mean())
 
-    def _find_target(self, region, tried):
-        """按优先级找目标物: color pattern 为主 (tol=20), cv2 模板匹配兜底
-        (对图标发光/背景压暗等亮度线性变化免疫)。"""
+    def iter_targets(self, region=None, tried=()):
+        """自检和刷取共用的检测：按目标优先级找色，失配时补充模板匹配。"""
+        region = region or self.p["region"]["商店_找色搜索区"]
         for t in self.cfg["targets"]:
-            for pos in self.v.find_all(t, region=region, tol=20):
-                if any(abs(pos[0] - a) < 45 and abs(pos[1] - b) < 45 for a, b in tried):
-                    continue
-                return (t, pos)
+            self._check_stop()
+            positions = [pos for pos in self.v.find_all(t, region=region, tol=20)
+                         if not any(abs(pos[0] - a) < 45 and abs(pos[1] - b) < 45
+                                    for a, b in tried)]
+            if positions:
+                for pos in positions:
+                    yield (t, pos)
+                continue
             # color 未命中 -> 模板兜底
             tname = TARGET_TEMPLATE.get(t)
             if tname:
-                pos = self.v.find_template(tname, region=region)
-                if pos and not any(abs(pos[0] - a) < 45 and abs(pos[1] - b) < 45
-                                   for a, b in tried):
-                    return (t, pos)
-        return None
+                pos = self.v.find_template(tname, region=region, exclude=tried)
+                if pos:
+                    yield (t, pos)
+
+    def _find_target(self, region, tried):
+        return next(self.iter_targets(region, tried), None)
 
     # 顶屏状态下 4 排图标的中心 y (行距 145)
     ROW_CENTERS = (140, 285, 430, 575)
@@ -838,8 +984,7 @@ class BookmarkBot:
         """
         扫描整个图标列 (y 80~715, 覆盖滚动状态), 发现目标物就买。
         滚动无关 + 按钮位置现场搜索。
-        frames: 同一屏采几帧再放弃。图标有发光动画, 单帧可能恰好采到发光瞬间
-        导致漏检; 前两排每轮只有一次扫描机会 (下滑后看不到), 所以顶屏用 2 帧。
+        frames: 同一屏采几帧再放弃。主循环上下两屏均使用默认的单帧采样。
         """
         region = self.p["region"]["商店_找色搜索区"]
         bought = False
@@ -851,10 +996,9 @@ class BookmarkBot:
             hit = None
             for fi in range(frames):
                 if not self.snap():
-                    return bought
-                if not self.in_shop():
-                    self.log("[!] 扫描中离开商店页")
-                    return bought
+                    raise ScanIncomplete("扫描截图失败")
+                if not self.shop_ready():
+                    raise ScanIncomplete("扫描时商店页面未就绪")
                 hit = self._find_target(region, tried)
                 if hit:
                     break
@@ -865,9 +1009,8 @@ class BookmarkBot:
                 # 默认关闭; 调试开关 ref_enabled 打开后才执行
                 if not self.cfg.get("ref_enabled"):
                     return bought
-                ref_pos = self.v.find_template(REF_TEMPLATE, region=region)
-                if ref_pos and not any(abs(ref_pos[0] - a) < 45 and
-                                       abs(ref_pos[1] - b) < 45 for a, b in tried):
+                ref_pos = self.v.find_template(REF_TEMPLATE, region=region, exclude=tried)
+                if ref_pos:
                     tried.add(ref_pos)
                     self._ref_validate(ref_pos)
                     continue
@@ -907,7 +1050,8 @@ class BookmarkBot:
             self.log("[ref] 友情点数 %s: 弹窗未出现 ✗" % row)
             return
         time.sleep(0.4)
-        self.dev.tap(*self.p["xy"]["商店_购买弹窗_取消"])
+        if not self.dev.tap(*self.p["xy"]["商店_购买弹窗_取消"]):
+            self._check_stop()
         self.stats.ref_count += 1
         self.stats.ref_rows.append(row)
         self._persist_stats()
@@ -925,17 +1069,19 @@ class BookmarkBot:
         if self.cfg.get("dry_run"):
             self.log("    [dry-run] 本应购买 %s @%s —— 已跳过" % (name, icon_pos))
             return False
-        self.dev.tap(*button_pos)
-        # 等确认弹窗。弹窗有滑入动画 (半透明+偏移), cmp 最初可能失配,
-        # wait_for 会轮询到动画落定 —— 不要做颜色搜索兜底 (实测背景误报率极高)
-        if not self.wait_for(lambda v: v.cmp(BUY_POPUP) is not None,
-                             timeout=8, desc="购买确认弹窗"):
+        if self._fast is not None and self._fast.purchase_context is not None:
+            opened = self._fast.open_purchase(name, icon_pos, button_pos)
+        else:
+            self.dev.tap(*button_pos)
+            opened = self.wait_for(lambda v: v.cmp(BUY_POPUP) is not None,
+                                   timeout=8, desc="购买确认弹窗")
+        if not opened:
             self.log("[!] 弹窗未出现, 跳过")
             return False
         time.sleep(0.4)
-        self.dev.tap(*self.p["xy"]["商店_购买弹窗_确认"])
-        # 购买动画不遮挡任何操作, 无需等待其消失 (实测教训: 原来的
-        # _wait_effect_clear 每次购买白等最多 6 秒, 是效率低的主因之一)
+        if not self.dev.tap(*self.p["xy"]["商店_购买弹窗_确认"]):
+            self._check_stop()
+        # 保留付款后的短等待；商品扫描另行检查可读性，不统一等横幅彻底消失。
         time.sleep(0.5)
         self.stats.spent_gold += self._unit_price(name)
         self.stats.found[name] = self.stats.found.get(name, 0) + 1
@@ -949,6 +1095,21 @@ class BookmarkBot:
         return {"mul_誓约书签": 184000, "mul_神秘奖牌": 280000}.get(name, 0)
 
     def refresh(self):
+        if self._pending_refresh is not None:
+            return False
+        if self._fast is not None:
+            if not self.dev.fast_capture_active:
+                self._disable_fast_mode(FastFlowError("快速截图已切换为普通截图"))
+                return False
+            else:
+                try:
+                    return self._fast.refresh()
+                except FastFlowError as error:
+                    self._disable_fast_mode(error)
+                    return False
+        return self._refresh_ordinary()
+
+    def _refresh_ordinary(self):
         """刷新商店 (3 天空石)。用列表指纹判定刷新是否生效。返回 True/False。
         False = 点击未生效/离店, 由 run() 静默处理; 点击偶发被吞会自动重试一次。"""
         if self.cfg.get("dry_run"):
@@ -1135,43 +1296,66 @@ class BookmarkBot:
                 self.end_reason = "无法进入秘密商店"
                 return self.stats
 
+            self._start_fast_mode()
+
+            scan_retries = 0
             while True:
                 self._check_stop()
                 # 截图失败后重新确认页面并归顶, 再开始扫描, 不直接下滑/刷新。
                 if self.v.img is None and not self.ensure_ready():
-                    self.log("[X] 截图失败后无法恢复商店, 退出")
-                    self.end_reason = "截图失败后无法恢复商店"
+                    self.log("[X] 无法恢复商店页面, 退出")
+                    self.end_reason = "无法恢复商店页面"
                     break
+                if not self._confirm_recovered_refresh():
+                    self.save_anomaly("refresh_unconfirmed")
+                    break
+                self._resume_fast_mode()
                 # --- 扫描当前屏。单帧采样 (2026-09-19 合成发光压力测试验证:
                 #     色锚点失效时模板兜底扛到 glow=0.5, 远超真实发光强度;
                 #     frames=2 在无目标轮 (约95%) 白拍一帧+0.25s) ---
                 self._scroll_offset = 0          # 顶屏/刷新后都在顶部
+                stage, incident = "顶屏扫描", "scan_error"
                 try:
-                    self.scan_and_buy()
-                except Exception as e:
-                    self.log("[X] 扫描异常: %s" % e)
-                    self.save_anomaly("scan_error")
-                if self.v.img is None:
-                    continue
-
-                # --- 下滑看第 5/6 个 (离开商店页时 scroll_down 返回 False) ---
-                scrolled = True
-                try:
-                    scrolled = self.scroll_down()
-                except Exception as e:
-                    self.log("[X] 下滑异常: %s" % e)
-                    self.save_anomaly("scroll_error")
-                if scrolled:
-                    self._scroll_offset = 2 * 145   # 下滑状态: 排数 +2
-                    try:
+                    if self._fast is not None:
+                        stage = "快速扫描"
+                        self._fast.scan_stock()
+                    else:
                         self.scan_and_buy()
-                    except Exception as e:
-                        self.log("[X] 下半屏扫描异常: %s" % e)
-                        self.save_anomaly("scan_error2")
-                    self._scroll_offset = 0
-
-                if self.v.img is None:
+                        # 下滑失败或异常时，先恢复位置，不继续按下半屏扫描。
+                        stage, incident = "下滑", "scroll_error"
+                        if not self.scroll_down():
+                            raise ScanIncomplete("下滑后无法确认商店页面")
+                        self._scroll_offset = 2 * 145
+                        stage, incident = "下半屏扫描", "scan_error2"
+                        self.scan_and_buy()
+                    if not self.shop_ready():
+                        raise ScanIncomplete("扫描结束时商店页面未就绪")
+                except Exception as e:
+                    if self._fast is not None:
+                        self._disable_fast_mode(e)
+                        # 快速流程回退后，仍给恢复或普通扫描一次独立的完整重扫机会。
+                        scan_retries = 0
+                    self.log("[X] %s未完成: %s" % (stage, e))
+                    self.save_anomaly(incident)
+                    scan_retries += 1
+                    if scan_retries > 1:
+                        self.end_reason = "恢复重扫后仍无法完成商品扫描"
+                        self.log("[X] " + self.end_reason + ", 退出")
+                        break
+                    self.log("[!] 本轮扫描未完成, 恢复商店后重扫 ...")
+                    if not self.ensure_ready():
+                        self.end_reason = "商品扫描未完成且无法恢复商店"
+                        self.log("[X] " + self.end_reason + ", 退出")
+                        break
                     continue
+                finally:
+                    self._scroll_offset = 0
+                scan_retries = 0
+                # 重新开启后，必须完成新的一刷及其全部商品扫描，才重置连续失败数。
+                if (self._fast is not None and self._fast_resumed_at is not None
+                        and self.stats.refreshes > self._fast_resumed_at):
+                    self._fast_failures = 0
+                    self._fast_resumed_at = None
 
                 # --- 结束判定放在扫描之后: 最后一轮刷新出的列表也会被扫到 ---
                 if self.stats.refreshes >= self.cfg["max_refresh"]:
@@ -1222,5 +1406,15 @@ class BookmarkBot:
             self.end_status = "stopped"
             self.log("[stop] 用户停止")
         finally:
-            self.settlement()
+            try:
+                if self._fast is not None:
+                    self._fast.observe_refresh()
+                if self._pending_refresh is not None:
+                    self._pending_refresh.observe_refresh()
+                tracker = self._pending_refresh or self._fast
+                if tracker is not None and tracker.pending is not None:
+                    self.log("[!] 已发送刷新确认，但结束前未能确认天空石消耗；这一次刷新暂未计入统计")
+                self.settlement()
+            finally:
+                self._close_capture()
         return self.stats

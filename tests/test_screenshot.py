@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-from bot.bot import BookmarkBot, BotStopped, SHOP_MARKS
+from bot.bot import BookmarkBot, BotStopped, ScanIncomplete, SHOP_MARKS
 
 
 class ScreenshotTests(unittest.TestCase):
@@ -65,6 +65,20 @@ class ScreenshotTests(unittest.TestCase):
         self.assertIsNone(self.bot.v.img)
         self.assertIsNone(self.bot._last_region)
 
+    def test_stop_while_capturing_invalidates_frame_without_reporting_capture_failure(self):
+        self.bot.log = Mock()
+
+        def stopped_capture():
+            self.bot.request_stop()
+            return None
+
+        self.dev.screenshot.side_effect = stopped_capture
+        with self.assertRaises(BotStopped):
+            self.bot.snap()
+        self.assertIsNone(self.bot.v.img)
+        self.assertIsNone(self.bot._last_region)
+        self.bot.log.assert_not_called()
+
     def test_successful_screenshot_restores_recognition(self):
         self.assertFalse(self.bot.snap())
         self.dev.screenshot.return_value = self.shop
@@ -79,7 +93,8 @@ class ScreenshotTests(unittest.TestCase):
         self.bot._find_target = Mock(side_effect=AssertionError("searched old frame"))
         self.bot._buy = Mock(side_effect=AssertionError("bought from old frame"))
 
-        self.assertFalse(self.bot.scan_and_buy())
+        with self.assertRaises(ScanIncomplete):
+            self.bot.scan_and_buy()
 
         self.bot._find_target.assert_not_called()
         self.bot._buy.assert_not_called()

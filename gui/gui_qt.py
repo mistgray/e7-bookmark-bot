@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-gui_qt.py —— e7 刷书签助手 (PySide6 版, v3.12.2)
+gui_qt.py —— e7 刷书签助手 (PySide6 版)
 
 设计语言: 清新浅色 —— 轻底色、留白与柔和分区, 青蓝强调色, 短暂交互动画。
 架构:
@@ -1076,10 +1076,11 @@ class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, parent, cfg):
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.setFixedSize(560, 520)
+        self.setFixedSize(560, 555)
         self.mumu_dir_result = cfg.get("mumu_dir", "")
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
+        self.fast_mode_result = bool(cfg.get("fast_mode", True))
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 16)
         lay.setSpacing(10)
@@ -1119,6 +1120,10 @@ class SettingsDialog(QtWidgets.QDialog):
         s2 = QtWidgets.QLabel("运行")
         s2.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s2)
+        self.var_fast_mode = QtWidgets.QCheckBox("启用快速刷取（MuMu）")
+        self.var_fast_mode.setChecked(self.fast_mode_result)
+        self.var_fast_mode.setToolTip("优先使用 MuMu 快速截图和提前识别；不可用时自动回退普通模式。下次刷取生效。")
+        lay.addWidget(self.var_fast_mode)
         self.var_auto_compact = QtWidgets.QCheckBox("开始刷取后自动切换到简洁模式")
         self.var_auto_compact.setChecked(self.auto_compact_result)
         self.var_auto_compact.setToolTip(HOVER_HELP["自动简洁"])
@@ -1196,6 +1201,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mumu_dir_result = self.ent_mumu.text().strip()
         self.auto_compact_result = self.var_auto_compact.isChecked()
         self.start_compact_result = self.var_start_compact.isChecked()
+        self.fast_mode_result = self.var_fast_mode.isChecked()
         self.accept()
 
 
@@ -1772,9 +1778,11 @@ class App(QtWidgets.QMainWindow):
             self._cfg["mumu_dir"] = dlg.mumu_dir_result
             self._cfg["auto_compact"] = dlg.auto_compact_result
             self._cfg["start_compact"] = dlg.start_compact_result
+            self._cfg["fast_mode"] = dlg.fast_mode_result
             save_config(self._cfg)
-            self._append_log("[ok] 设置已保存: mumu_dir=%s · 自动简洁=%s · 启动简洁=%s (下次启动生效)"
+            self._append_log("[ok] 设置已保存: mumu_dir=%s · 快速刷取=%s · 自动简洁=%s · 启动简洁=%s"
                              % (dlg.mumu_dir_result or "自动搜索",
+                                "开" if dlg.fast_mode_result else "关",
                                 "开" if dlg.auto_compact_result else "关",
                                 "开" if dlg.start_compact_result else "关"))
 
@@ -2105,6 +2113,7 @@ class App(QtWidgets.QMainWindow):
 
     def _worker(self, count, dry_run, stop_event):
         bot = None
+        dev = None
         session = getattr(self, "_active_session", None)
         status, reason, payload = "failed", "", None
         try:
@@ -2138,6 +2147,7 @@ class App(QtWidgets.QMainWindow):
             cfg = {"dry_run": dry_run,
                    "session": session,
                    "ref_enabled": self.var_ref.isChecked(),
+                   "fast_mode": bool(self._cfg.get("fast_mode", True)),
                    "max_refresh": max(1, count)}
             bot = BookmarkBot(dev, str(paths.points_file()), cfg=cfg, log=self._log,
                               on_game_up=lambda: self.bridge.env_sig.emit((True, True)))
@@ -2160,10 +2170,11 @@ class App(QtWidgets.QMainWindow):
                     bot.save_anomaly("dryrun_capture_fail")
                     return
                 region = bot.p["region"]["商店_找色搜索区"]
+                detected = list(bot.iter_targets(region))
                 for t in bot.cfg["targets"]:
                     if stop_event.is_set():
                         raise BotStopped()
-                    hits = bot.v.find_all(t, region=region)
+                    hits = [position for name, position in detected if name == t]
                     if hits:
                         for h in hits:
                             btn = bot._locate_button(h[1])
@@ -2187,6 +2198,11 @@ class App(QtWidgets.QMainWindow):
             if bot is not None and hasattr(bot, "save_anomaly"):
                 bot.save_anomaly("worker_error")
         finally:
+            if dev is not None:
+                try:
+                    dev.close()
+                except Exception as error:
+                    self._log("[!] 截图接口释放失败: %s" % error)
             stats = bot.stats.as_dict() if bot is not None and hasattr(bot, "stats") else None
             if session is not None:
                 session.finish(stats, status, reason)
@@ -2385,6 +2401,12 @@ def selftest():
     assert win.btn_history.accessibleName() == "刷取历史", "历史入口缺失"
     settings = SettingsDialog(win, {"start_compact": True, "auto_compact": False})
     assert settings.var_start_compact.isChecked() and not settings.var_auto_compact.isChecked()
+    assert settings.var_fast_mode.isChecked(), "快刷应默认开启"
+    settings.var_fast_mode.setChecked(False)
+    settings._save()
+    assert not settings.fast_mode_result, "快刷设置未保存"
+    from bot.fast_vision import load_assets
+    assert load_assets().button.shape == (33, 160), "快刷资源缺失"
     assert not settings.btn_clear_logs.isEnabled(), "自检模式不应清理真实日志"
     settings.close()
     win._cfg["start_compact"] = True
@@ -2423,9 +2445,42 @@ def selftest():
         finally:
             store.close()
     _selftest_log("Isolated history database and UI ready")
+    native_result = {}
+    native_worker = None
+    if "--native-capture" in sys.argv:
+        def check_native_capture():
+            device = None
+            try:
+                device = Device(mumu_dir=load_config().get("mumu_dir") or None,
+                                log=lambda line: None)
+                assert device.is_running() and device.connect(), "模拟器未就绪"
+                assert device.start_fast_capture(), "原生截图未启用"
+                for _ in range(5):
+                    image = device.screenshot()
+                    assert image is not None and image.size == (1280, 720) and device.fast_capture_active, "原生截图失败"
+                from bot.fast_vision import load_assets, SkyReader
+                sky = SkyReader(load_assets()).read(image)
+                assert sky is not None, "打包后的天空石字形识别未通过"
+                capture = device._native_capture
+                device.close()
+                assert not capture.handle, "原生句柄未释放"
+                native_result.update(passed=True, captures=5, handle_closed=True, sky_read=sky)
+            except BaseException as error:
+                native_result.update(passed=False, error=repr(error))
+            finally:
+                if device is not None:
+                    device.close()
+        native_worker = threading.Thread(target=check_native_capture, daemon=True)
+        native_worker.start()
     win.show()
     QtCore.QTimer.singleShot(1500, qtapp.quit)
     qtapp.exec()
+    if native_worker is not None:
+        native_worker.join(20)
+        result_file = paths.data_dir() / "native-capture-selftest.json"
+        result_file.write_text(json.dumps(native_result, ensure_ascii=False, indent=2), encoding="utf-8")
+        _selftest_log("Native capture check: %s" % native_result)
+        assert not native_worker.is_alive() and native_result.get("passed"), native_result
     _selftest_log("Event loop finished")
     out = paths.app_root() / "selftest_ok.txt"
     out.write_text("ok %s %s  (UI+points+templates+luck 验证通过)"

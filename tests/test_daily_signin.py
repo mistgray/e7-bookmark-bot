@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from bot.bot import BookmarkBot, BotStopped, DAILY_SIGNIN, SHOP_MARKS
+from bot.bot import BookmarkBot, BotStopped, DAILY_SIGNIN, COLLAB_SIGNIN, SHOP_MARKS
 from bot.vision import rgb
 
 
@@ -146,6 +146,43 @@ class DailySigninTests(unittest.TestCase):
         with patch.object(self.bot, "scroll_up"):
             self.assertTrue(self.bot.ensure_ready())
         self._assert_back_only()
+
+
+class CollaborationSigninTests(DailySigninTests):
+    """同一套恢复与停止回归同时覆盖真实联动标题样本。"""
+
+    def setUp(self):
+        super().setUp()
+        self.signin = Image.new("RGB", (1280, 720), (40, 40, 40))
+        with Image.open(Path(__file__).parent / "fixtures/collaboration_signin_header.png") as header:
+            self.signin.paste(header, (230, 45))
+        self.bot.v.set_frame(self.signin)
+
+    def test_partial_faded_or_plain_frames_do_not_match(self):
+        partial = self.signin.copy()
+        x, y, _ = self.bot.p["cmp"][COLLAB_SIGNIN][0]
+        partial.putpixel((x, y), (0, 0, 0))
+        white = Image.new("RGB", (1280, 720), "white")
+        black = Image.new("RGB", (1280, 720), "black")
+        faded = Image.blend(self.signin, black, .5)
+        for frame in (partial, faded, white, black, self.shop):
+            with self.subTest(frame=frame):
+                self.bot.v.set_frame(frame)
+                self.assertFalse(self.bot._on_daily_signin())
+                self.assertFalse(self.bot._close_daily_signin())
+        self.dev.back.assert_not_called()
+
+    def test_collaboration_uses_its_own_anchor(self):
+        self.assertIsNone(self.bot.v.cmp(DAILY_SIGNIN))
+        self.assertIsNotNone(self.bot.v.cmp(COLLAB_SIGNIN))
+
+    def test_older_point_dictionary_still_supports_regular_signin(self):
+        self.bot.p["cmp"].pop(COLLAB_SIGNIN)
+        self.assertFalse(self.bot._on_daily_signin())
+        with Image.open(Path(__file__).parent / "fixtures/daily_signin_header.png") as header:
+            self.signin.paste(header, (230, 45))
+        self.bot.v.set_frame(self.signin)
+        self.assertTrue(self.bot._on_daily_signin())
 
 
 if __name__ == "__main__":

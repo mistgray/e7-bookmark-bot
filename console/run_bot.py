@@ -37,22 +37,27 @@ def main():
     ap.add_argument("--ref", action="store_true",
                     help="调试-计数友情点数 (购买→取消验证, 默认关)")
     ap.add_argument("--launch", action="store_true", help="模拟器未启动则先启动")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--fast", dest="fast_mode", action="store_true", help="开启快速刷取")
+    mode.add_argument("--no-fast", dest="fast_mode", action="store_false", help="使用普通刷取模式")
+    ap.set_defaults(fast_mode=None)
     args = ap.parse_args()
 
     # 未指定 --mumu-dir 时, 回退读取 GUI 引导保存的 config.json
     mumu_dir = args.mumu_dir
+    try:
+        preferences = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        preferences = {}
     if not mumu_dir:
-        try:
-            cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-            mumu_dir = cfg.get("mumu_dir") or None
-        except Exception:
-            mumu_dir = None
+        mumu_dir = preferences.get("mumu_dir") or None
 
     store = open_store()
     session = store.start_run("dry_run" if args.dry_run else "real",
                               args.max_refresh, "console", print)
     log = session.log
     bot = None
+    dev = None
     status, reason = "failed", ""
     try:
         dev = Device(index=args.index, mumu_dir=mumu_dir, log=log)
@@ -77,6 +82,8 @@ def main():
                "rest_every": args.rest_every,
                "dry_run": args.dry_run,
                "ref_enabled": args.ref, "session": session}
+        cfg["fast_mode"] = (bool(preferences.get("fast_mode", True))
+                            if args.fast_mode is None else args.fast_mode)
 
         bot = BookmarkBot(dev, args.points, cfg=cfg, log=log)
 
@@ -96,8 +103,9 @@ def main():
                 return 2
             log("     界面指纹: 商店=%s" % bot.in_shop())
             region = bot.p["region"]["商店_找色搜索区"]
+            detected = list(bot.iter_targets(region))
             for t in bot.cfg["targets"]:
-                hits = bot.v.find_all(t, region=region)
+                hits = [position for name, position in detected if name == t]
                 if hits:
                     for h in hits:
                         btn = bot._locate_button(h[1])
@@ -124,9 +132,13 @@ def main():
         return 2
     finally:
         try:
-            session.finish(bot.stats.as_dict() if bot is not None else None, status, reason)
+            if dev is not None:
+                dev.close()
         finally:
-            store.close()
+            try:
+                session.finish(bot.stats.as_dict() if bot is not None else None, status, reason)
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

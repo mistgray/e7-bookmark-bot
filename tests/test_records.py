@@ -156,7 +156,7 @@ class RecordTests(unittest.TestCase):
         done = []
         app = SimpleNamespace(_active_session=session, _cfg={}, bot=None, _log=session.log,
                               bridge=SimpleNamespace(done_sig=SimpleNamespace(emit=done.append)))
-        dev = SimpleNamespace(is_running=lambda: True, connect=lambda: False)
+        dev = SimpleNamespace(is_running=lambda: True, connect=lambda: False, close=lambda: None)
         with patch.object(gui, "Device", return_value=dev):
             gui.App._worker(app, 20, False, threading.Event())
         self.assertEqual(done, [None])
@@ -165,7 +165,7 @@ class RecordTests(unittest.TestCase):
 
     def test_console_connection_failure_uses_same_store(self):
         from console import run_bot
-        dev = SimpleNamespace(is_running=lambda: True, connect=lambda: False)
+        dev = SimpleNamespace(is_running=lambda: True, connect=lambda: False, close=lambda: None)
         with patch.object(run_bot, "open_store", return_value=self.store), \
              patch.object(self.store, "close"), patch.object(run_bot, "Device", return_value=dev), \
              patch("sys.argv", ["run_bot.py"]), patch("builtins.print"):

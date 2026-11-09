@@ -14,6 +14,8 @@ class RefreshTests(unittest.TestCase):
         for paid in (False, True):
             with self.subTest(paid=paid):
                 bot = BookmarkBot.__new__(BookmarkBot)
+                bot._fast = None
+                bot._pending_refresh = None
                 bot._stop = threading.Event()
                 bot.cfg = {}
                 bot.stats = Stats()

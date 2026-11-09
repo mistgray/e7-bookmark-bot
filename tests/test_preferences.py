@@ -52,17 +52,21 @@ class PreferenceTests(unittest.TestCase):
         try:
             self.assertTrue(dialog.var_auto_compact.isChecked())
             self.assertFalse(dialog.var_start_compact.isChecked())
+            self.assertTrue(dialog.var_fast_mode.isChecked())
             dialog.var_auto_compact.setChecked(False)
             dialog.var_start_compact.setChecked(True)
+            dialog.var_fast_mode.setChecked(False)
             dialog._save()
             self.assertFalse(dialog.auto_compact_result)
             self.assertTrue(dialog.start_compact_result)
+            self.assertFalse(dialog.fast_mode_result)
             self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
         finally:
             dialog.close()
 
     def test_saved_settings_preserve_other_config_and_apply_next_launch(self):
         class SavedSettings:
+            fast_mode_result = True
             mumu_dir_result = "selected-path"
             auto_compact_result = False
             start_compact_result = True
@@ -83,6 +87,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(saved[0]["custom_option"], 7)
             self.assertTrue(saved[0]["start_compact"])
             self.assertFalse(saved[0]["auto_compact"])
+            self.assertTrue(saved[0]["fast_mode"])
             self.assertFalse(win._compact)
         finally:
             self._close(win)

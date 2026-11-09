@@ -5,7 +5,7 @@ vision.py —— 感知层: 多点比色 / 多点找色 / 区域搜索
 对应原版懒人精灵的三类识别:
     cmp_  多点比色  → 判断"当前在哪个界面"
     mul_  多点找色  → 在区域内找目标物 (书签/奖牌/红装)
-    img_  模板找图  → (暂未用, img 资源缺失; 可用 mul_ 替代)
+    模板匹配        → 商品颜色失配时补充识别，以及大厅、断线提示
 
 所有识别都要求先截图, 再在内存里比对 —— 与原版"录屏→判断"的模型一致。
 """
@@ -98,16 +98,37 @@ class Vision:
         self.p = points
         self.tol = tol
         self.log = log
-        self.img = None
-        self.w = 0
-        self.h = 0
+        self.clear_frame()
 
     # -------------------------------------------------- 帧管理
 
+    def clear_frame(self):
+        """作废当前帧和由它计算的区域缓存。"""
+        self.img = None
+        self.w = 0
+        self.h = 0
+        self._rgb_regions = {}
+
     def set_frame(self, pil_image):
+        self.clear_frame()
         self.img = pil_image
         self.w, self.h = pil_image.size
         return self
+
+    def _rgb_region(self, region):
+        """先裁剪再转换，同一帧的同一区域只转换一次。"""
+        import numpy as np
+        key = tuple(region)
+        if key not in self._rgb_regions:
+            x1, y1, x2, y2 = key
+            if 0 <= x1 <= x2 <= self.w and 0 <= y1 <= y2 <= self.h:
+                image = self.img.crop(key)
+                pixels = np.asarray(image, dtype=np.int16)
+            else:
+                # 越界、负索引仍沿用原来的 NumPy 切片含义。
+                pixels = np.asarray(self.img, dtype=np.int16)[y1:y2, x1:x2]
+            self._rgb_regions[key] = pixels
+        return self._rgb_regions[key]
 
     def _px(self, x, y):
         if 0 <= x < self.w and 0 <= y < self.h:
@@ -157,8 +178,7 @@ class Vision:
         offsets = spec[1:]
 
         import numpy as np
-        arr = np.asarray(self.img, dtype=np.int16)
-        sub = arr[y1:y2, x1:x2]
+        sub = self._rgb_region((x1, y1, x2, y2))
         diff = (abs(sub[:, :, 0] - anchor[0]) +
                 abs(sub[:, :, 1] - anchor[1]) +
                 abs(sub[:, :, 2] - anchor[2]))
@@ -202,8 +222,7 @@ class Vision:
         offsets = spec[1:]
 
         import numpy as np
-        arr = np.asarray(self.img, dtype=np.int16)
-        sub = arr[y1:y2, x1:x2]
+        sub = self._rgb_region((x1, y1, x2, y2))
         diff = (abs(sub[:, :, 0] - anchor[0]) +
                 abs(sub[:, :, 1] - anchor[1]) +
                 abs(sub[:, :, 2] - anchor[2]))
@@ -235,11 +254,12 @@ class Vision:
                     "disconnect": 0.75}
     _tpl_cache = {}
 
-    def find_template(self, name, region=None, thresh=None):
+    def find_template(self, name, region=None, thresh=None, exclude=(), exclude_gap=45):
         """
-        cv2 灰度模板匹配 (TM_CCOEFF_NORMED), 对亮度线性变化(背景压暗/发光)免疫。
+        cv2 灰度模板匹配 (TM_CCOEFF_NORMED)，用于补充颜色失配。
         返回模板中心 (x,y) 或 None。cv2 未安装时返回 None (调用方须有 color 兜底)。
         模板文件: bot/templates/<name>.png
+        exclude 中的位置按中心坐标排除；横纵差均小于 exclude_gap 时跳过。
         """
         try:
             import cv2
@@ -264,9 +284,16 @@ class Vision:
         x1, y1, x2, y2 = region or (0, 0, self.w, self.h)
         sub = np.asarray(self.img.crop((x1, y1, x2, y2)).convert("L"))
         res = cv2.matchTemplate(sub, tpl, cv2.TM_CCOEFF_NORMED)
+        for px, py in exclude:
+            # 得分图记录模板左上角，已尝试位置记录屏幕中的图标中心。
+            cx, cy = px - x1 - tw // 2, py - y1 - th // 2
+            left, right = max(0, cx - exclude_gap + 1), min(res.shape[1], cx + exclude_gap)
+            top, bottom = max(0, cy - exclude_gap + 1), min(res.shape[0], cy + exclude_gap)
+            if left < right and top < bottom:
+                res[top:bottom, left:right] = -np.inf
         _, mv, _, ml = cv2.minMaxLoc(res)
         t = self.TEMPLATE_THR.get(name, 0.85) if thresh is None else thresh
-        if mv >= t:
+        if np.isfinite(mv) and mv >= t:
             return (x1 + int(ml[0]) + tw // 2, y1 + int(ml[1]) + th // 2)
         return None
 
