@@ -51,6 +51,32 @@ class DeviceCommandTests(unittest.TestCase):
         self.dev._adb_env = {}
         self.dev.serial = "offline-fake"
 
+    def test_tap_reports_command_failure_and_never_resends_input(self):
+        self.dev._ensure = Mock(return_value=True)
+        self.dev._adb_result = Mock(return_value=(False, b''))
+        self.assertFalse(self.dev.tap(748, 526, jitter=0))
+        self.dev._adb_result.assert_called_once_with(
+            ['-s', 'offline-fake', 'shell', 'input tap 748 526'], timeout=30)
+
+    def test_stopped_tap_does_not_connect_or_send_input(self):
+        self.dev.stop_event = threading.Event()
+        self.dev.stop_event.set()
+        self.dev._ensure = Mock()
+        self.dev._adb_result = Mock()
+        self.assertFalse(self.dev.tap(748, 526, jitter=0))
+        self.dev._ensure.assert_not_called()
+        self.dev._adb_result.assert_not_called()
+
+    def test_stop_during_connection_check_prevents_tap(self):
+        self.dev.stop_event = threading.Event()
+        def connected():
+            self.dev.stop_event.set()
+            return True
+        self.dev._ensure = Mock(side_effect=connected)
+        self.dev._adb_result = Mock()
+        self.assertFalse(self.dev.tap(748, 526, jitter=0))
+        self.dev._adb_result.assert_not_called()
+
     def test_command_status_and_legacy_output_are_both_preserved(self):
         for code in (0, 1):
             with self.subTest(code=code), patch("bot.device.subprocess.run") as run:

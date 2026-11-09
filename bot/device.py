@@ -353,14 +353,14 @@ class Device:
 
     def tap(self, x, y, jitter=None):
         """点击 (带随机抖动)。"""
-        if not self._ensure():
+        if self._stop_requested() or not self._ensure() or self._stop_requested():
             return False
         j = self.jitter if jitter is None else jitter
         dx = random.randint(-j, j) if j else 0
         dy = random.randint(-j, j) if j else 0
-        self._adb(["-s", self.serial, "shell",
-                   "input tap %d %d" % (x + dx, y + dy)], timeout=30)
-        return True
+        success, _ = self._adb_result(["-s", self.serial, "shell",
+                                      "input tap %d %d" % (x + dx, y + dy)], timeout=30)
+        return success
 
     def swipe(self, x1, y1, x2, y2, ms=350):
         if not self._ensure():

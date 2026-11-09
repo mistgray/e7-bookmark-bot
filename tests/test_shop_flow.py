@@ -253,7 +253,7 @@ class ShopFlowTests(unittest.TestCase):
         self.assertEqual(self.bot.stats.spent_gold, 0)
         self.bot._persist_stats.assert_not_called()
 
-    def test_stop_after_confirmation_is_sent_keeps_current_purchase(self):
+    def test_stop_after_confirmation_without_result_does_not_guess_purchase(self):
         self.bot.wait_for = Mock(return_value=True)
         self.bot._persist_stats = Mock()
 
@@ -263,10 +263,11 @@ class ShopFlowTests(unittest.TestCase):
             return True
 
         self.dev.tap.side_effect = tap
-        self.assertTrue(self.bot._buy("mul_誓约书签", (606, 140), (1180, 180), (540, 80, 670, 715)))
-        self.assertEqual(self.bot.stats.found["mul_誓约书签"], 1)
-        self.assertEqual(self.bot.stats.spent_gold, 184000)
-        self.bot._persist_stats.assert_called_once_with(purchase="mul_誓约书签")
+        with self.assertRaises(BotStopped):
+            self.bot._buy("mul_誓约书签", (606, 140), (1180, 180), (540, 80, 670, 715))
+        self.assertEqual(self.bot.stats.found["mul_誓约书签"], 0)
+        self.assertEqual(self.bot.stats.spent_gold, 0)
+        self.bot._persist_stats.assert_not_called()
 
     def test_stop_before_reference_cancel_is_sent_does_not_count_validation(self):
         self.bot.wait_for = Mock(return_value=True)

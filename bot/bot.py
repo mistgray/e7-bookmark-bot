@@ -34,6 +34,7 @@ from .vision import Vision, load_points, rgb
 from . import paths
 from .records import APP_VERSION, now, save_incident
 from .fast_shop import FastShop, FastFlowError
+from .purchase import PurchaseEvidence
 
 
 class BotStopped(BaseException):
@@ -67,6 +68,10 @@ KNOWN_POPUPS = [
     (BUY_POPUP, "商店_购买弹窗_取消"),
     (REFRESH_POPUP, "商店_刷新弹窗_取消"),
 ]
+
+
+class PurchaseUnconfirmed(Exception):
+    """已经尝试付款但结果不明确；结束本局，不能进入普通重扫后重新付款。"""
 
 
 class Stats:
@@ -130,6 +135,7 @@ class BookmarkBot:
         self.dev.stop_event = self._stop  # 注入设备层: 启动游戏等长等待也可被打断
         self._fast = None
         self._pending_refresh = None
+        self._pending_purchase = None
         self._fast_resume_pending = False
         self._fast_blocked = False
         self._fast_failures = 0
@@ -298,6 +304,10 @@ class BookmarkBot:
         tracker = self._pending_refresh or self._fast
         if tracker is not None and tracker.pending is not None:
             context["unconfirmed_refresh"] = dict(tracker.pending)
+        purchase = self._pending_purchase
+        if purchase is not None:
+            context["unconfirmed_purchase"] = {key: purchase[key] for key in (
+                "name", "button", "refresh_index", "confirmation_sent", "started_at")}
         try:
             destination = self.session.incident(tag, self.stats.as_dict(), frames, context) if self.session else \
                 save_incident(self._save_dir / (time.strftime("%Y%m%d-%H%M%S") + "-" + tag),
@@ -1060,15 +1070,13 @@ class BookmarkBot:
         rand_sleep(0.3, 0.6)
 
     def _buy(self, name, icon_pos, button_pos, region):
-        """
-        购买。返回是否成功。
-        防误买靠点击前的双重条件: 目标物 pattern 命中 (39帧零误报) + 按钮为绿色。
-        注意: 弹窗打开后背景会被压暗, 此时再找目标物必然失败 (2026-09-14 实测教训),
-        所以弹窗出现即视为确认, 不再做画面级二次识别。
-        """
+        """只付款一次；新截图确认原商品行售罄后统一记账。"""
+        if self._pending_purchase is not None:
+            raise PurchaseUnconfirmed("上一次购买结果尚未确认，停止本局")
         if self.cfg.get("dry_run"):
             self.log("    [dry-run] 本应购买 %s @%s —— 已跳过" % (name, icon_pos))
             return False
+        evidence = PurchaseEvidence(self.v.img, button_pos)
         if self._fast is not None and self._fast.purchase_context is not None:
             opened = self._fast.open_purchase(name, icon_pos, button_pos)
         else:
@@ -1078,11 +1086,46 @@ class BookmarkBot:
         if not opened:
             self.log("[!] 弹窗未出现, 跳过")
             return False
-        time.sleep(0.4)
-        if not self.dev.tap(*self.p["xy"]["商店_购买弹窗_确认"]):
+        self._pause(0.4)
+        self._check_stop()
+        attempt = {"name": name, "button": tuple(button_pos), "evidence": evidence,
+                   "refresh_index": self.stats.refreshes, "confirmation_sent": False,
+                   "started_at": now()}
+        self._pending_purchase = attempt
+        try:
+            attempt["confirmation_sent"] = bool(self.dev.tap(*self.p["xy"]["商店_购买弹窗_确认"]))
+        except Exception as error:
+            self.log("[!] 购买确认指令未返回成功: %s" % error)
+        if not attempt["confirmation_sent"]:
             self._check_stop()
-        # 保留付款后的短等待；商品扫描另行检查可读性，不统一等横幅彻底消失。
-        time.sleep(0.5)
+            self.log("[!] 购买确认指令未返回成功，将只核对结果，不重复付款")
+        self._pause(0.5)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            self._check_stop()
+            try:
+                captured = self.snap()
+            except Exception as error:
+                raise PurchaseUnconfirmed("购买后截图失败，无法确认结果: %s" % error) from error
+            if not captured:
+                raise PurchaseUnconfirmed("购买后截图失败，停止本局；本次购买结果尚未确认")
+            if self._observe_purchase():
+                return True
+            self._pause(.12)
+        label = {"mul_誓约书签": "誓约书签", "mul_神秘奖牌": "神秘奖牌"}.get(name, name)
+        raise PurchaseUnconfirmed("%s购买结果未确认，停止本局；本次暂未计入产出和金币消耗" % label)
+
+    def _observe_purchase(self):
+        """只核对有效缓存帧，不额外截图或付款；同一购买最多提交一次。"""
+        attempt = self._pending_purchase
+        if attempt is None:
+            return False
+        image = self.v.img if self.v.img is not None and self.shop_ready() else None
+        if not attempt["evidence"].observe(image, time.monotonic()):
+            return False
+        name = attempt["name"]
+        # 先清除待核实状态，避免保存异常或停止收尾重复计数。
+        self._pending_purchase = None
         self.stats.spent_gold += self._unit_price(name)
         self.stats.found[name] = self.stats.found.get(name, 0) + 1
         self._persist_stats(purchase=name)
@@ -1095,6 +1138,8 @@ class BookmarkBot:
         return {"mul_誓约书签": 184000, "mul_神秘奖牌": 280000}.get(name, 0)
 
     def refresh(self):
+        if getattr(self, "_pending_purchase", None) is not None:
+            raise PurchaseUnconfirmed("购买结果尚未确认，不能继续刷新")
         if self._pending_refresh is not None:
             return False
         if self._fast is not None:
@@ -1330,6 +1375,8 @@ class BookmarkBot:
                         self.scan_and_buy()
                     if not self.shop_ready():
                         raise ScanIncomplete("扫描结束时商店页面未就绪")
+                except PurchaseUnconfirmed:
+                    raise
                 except Exception as e:
                     if self._fast is not None:
                         self._disable_fast_mode(e)
@@ -1399,6 +1446,10 @@ class BookmarkBot:
                 if self.stats.refreshes % 10 == 0 and not getattr(self, "session", None):
                     self._persist_stats()
 
+        except PurchaseUnconfirmed as error:
+            self.end_reason = str(error)
+            self.log("[X] " + self.end_reason)
+            self.save_anomaly("purchase_unconfirmed")
         except KeyboardInterrupt:
             self.end_status = "stopped"
             self.log("[stop] 用户中断 (Ctrl+C)")
@@ -1407,6 +1458,12 @@ class BookmarkBot:
             self.log("[stop] 用户停止")
         finally:
             try:
+                self._observe_purchase()
+                if self._pending_purchase is not None:
+                    if not self.end_reason:
+                        self.end_reason = "结束前未确认本次购买，暂未计入产出和金币消耗"
+                        self.log("[!] " + self.end_reason)
+                    self.save_anomaly("purchase_unconfirmed")
                 if self._fast is not None:
                     self._fast.observe_refresh()
                 if self._pending_refresh is not None:

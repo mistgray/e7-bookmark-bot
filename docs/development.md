@@ -13,6 +13,7 @@ PC 方案本身具有便利性与差异化空间。Android/APK 没有确定开�
 | 路径 | 职责 |
 |---|---|
 | `bot/bot.py` | 刷取状态机、扫描购买、刷新、恢复和停止 |
+| `bot/purchase.py` | 原商品行的购买结果证据、数量字形和连续新帧确认 |
 | `bot/device.py` | MuMuManager、ADB、截图、点击及设备等待 |
 | `bot/capture.py` | MuMu 原生截图接口、独立像素持有与线程内回收 |
 | `bot/fast_shop.py`、`bot/fast_vision.py` | 快刷动作、刷新结果与天空石消耗确认、行位置及便携识别资源读取 |

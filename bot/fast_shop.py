@@ -195,14 +195,7 @@ class FastShop:
                 raise FastFlowError("购买未完成")
         finally:
             self.purchase_context = None
-        deadline = time.monotonic() + 3
-        while True:
-            self.snap(require_native=False)
-            if self.bot.shop_ready() and not self.bot._button_available(*button):
-                break
-            if time.monotonic() >= deadline:
-                raise FastFlowError("购买已记账，但尚未确认同排售罄")
-            self.bot._pause(.04)
+        # 共享 _buy 已用新截图确认原商品行售罄，并且只记账一次。
         self.purchased.add(slot)
         self.bot._pause(.25)
 
