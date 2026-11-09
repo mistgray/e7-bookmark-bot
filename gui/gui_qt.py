@@ -1969,11 +1969,17 @@ class App(QtWidgets.QMainWindow):
         rendered = ('<span style="color:#B9BFCB;">[%s]</span> '
                 '<span style="color:%s;">%s</span>' % (time.strftime("%H:%M:%S"), color,
                                                           html.escape(line).replace("\n", "<br>")))
-        self.txt_log.appendHtml(rendered)
-        self.txt_log_c.appendHtml(rendered)
-        # 始终钉在最新处 (切换模式/日志框隐藏后再显示时不会停在中间)
         for tb in (self.txt_log, self.txt_log_c):
-            self._scroll_bottom(tb)
+            scrollbar = tb.verticalScrollBar()
+            position = scrollbar.value()
+            following = position == scrollbar.maximum()
+            tb.appendHtml(rendered)
+            # 阅读旧日志时保留位置；停在底端时才跟随新内容。
+            # 此处不排队滚动，避免用户随后上翻又被延迟回调拉回。
+            if following:
+                scrollbar.setValue(scrollbar.maximum())
+            else:
+                scrollbar.setValue(position)
 
     def _open_logs(self):
         import subprocess

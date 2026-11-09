@@ -16,6 +16,7 @@
 - 维护环境使用项目 `.venv`，依赖版本统一在 `requirements.txt`。不要为文档或目录整理顺手升级依赖、修改算法。
 - 一键测试：`powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test.ps1`。
 - 一键打包：`powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1`。默认要求干净提交，开发预览可加 `-AllowDirty`，产物须保留该标记。
+- 功能版本更新通过验证后同步提交并推送 GitHub；流程与上传范围见[开发维护说明](docs/development.md#构建和发布)。
 - 测试使用独立数据目录。实际连接模拟器、点击购买、消耗资源或重启游戏，与离线测试分别安排；不把旧备忘中的会话授权当作当前授权。
 - 运行中的刷取任务不能因打包或整理被强制终止。替换 release 前核对状态和既有授权，保留配置与数据。
 - 保护用户未提交修改，不批量重写历史构建副本、旧备份或原始实测资料。
