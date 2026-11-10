@@ -7,6 +7,7 @@ from .fast_vision import (load_assets, SkyReader, TopGate, ViewportGate, ncc,
                           TOP_REGIONS, BOTTOM_REGIONS, TOP_CENTERS, BOTTOM_CENTERS,
                           BOTTOM_SWIPE)
 from .timing import measured, stage
+from .waiting import ResponseWait
 
 BUY_POPUP = "cmp_国服神秘商店购买1"
 REFRESH_POPUP = "cmp_国服神秘商店购买确认"
@@ -26,6 +27,7 @@ class FastShop:
         self.lower_gate = ViewportGate(self.assets)
         self.balance = None
         self.pending = None
+        self._pending_wait = None
         self.old_top = None
         self.old_bottom = None
         self.purchased = set()
@@ -38,13 +40,15 @@ class FastShop:
                    else self.bot.dev.start_fast_capture())
         if not started:
             return False
-        image = self.snap()
-        if not self.bot.shop_ready():
-            raise FastFlowError("快速截图尚未确认商店页面")
-        self.balance = self.reader.read(image)
-        if self.balance is None:
-            raise FastFlowError("当前天空石数字尚未能可靠识别")
-        return True
+        wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "商店画面与天空石数量")
+        while wait.waiting():
+            image = self.snap()
+            if self.bot.shop_ready():
+                self.balance = self.reader.read(image)
+                if self.balance is not None:
+                    return True
+            self.bot._pause(.1)
+        raise FastFlowError("持续未能确认商店画面与天空石数量")
 
     def observe_refresh(self):
         """只使用有效的新帧；收尾时提交已确认的天空石消耗。"""
@@ -78,13 +82,18 @@ class FastShop:
         return self.bot.v.img
 
     @measured("stages", "refresh", when=lambda self, *a, **kw: self.pending is not None)
-    def confirm_pending(self, timeout=8):
+    def confirm_pending(self, timeout=None):
         self.observe_refresh()
-        deadline = time.monotonic() + timeout
+        if self.pending is None:
+            return
+        if self._pending_wait is None:
+            self._pending_wait = ResponseWait(self.bot.log,
+                self.bot.cfg["result_timeout"] if timeout is None else timeout, "刷新结果")
         while self.pending is not None:
+            self.bot._check_stop()
             if not self.pending["paid"]:
                 raise FastFlowError("免费刷新结果尚未确认")
-            if time.monotonic() >= deadline:
+            if not self._pending_wait.waiting():
                 raise FastFlowError("已发送刷新确认，天空石数量变化尚未确认")
             self.bot._pause(.04)
             self.snap(require_native=False)
@@ -218,7 +227,8 @@ class FastShop:
         started = time.monotonic()
         retried = False
         context = self.purchase_context
-        while time.monotonic() - started < 8:
+        wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "购买确认弹窗")
+        while wait.waiting():
             self.snap(require_native=False)
             if self.bot.v.cmp(BUY_POPUP) is not None:
                 return True
@@ -249,14 +259,15 @@ class FastShop:
 
     def refresh(self):
         self.confirm_pending()
+        self._pending_wait = None
         before = self.balance
         if not self.bot.tap("商店_立即更新"):
             self.bot._check_stop()
             raise FastFlowError("刷新入口未完成")
-        started = time.monotonic()
         self.top_gate.reset()
         self.upper_gate.reset()
-        while time.monotonic() - started < 8:
+        wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "刷新确认窗口或免费刷新结果")
+        while wait.waiting():
             image = self.snap()
             if self.bot.v.cmp(REFRESH_POPUP) is not None:
                 break
@@ -272,11 +283,11 @@ class FastShop:
         else:
             raise FastFlowError("刷新确认窗口或免费刷新结果未确认")
         self.pending = {"paid": True, "before": before}
+        self._pending_wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "刷新结果")
         if not self.bot.tap("商店_刷新弹窗_确认"):
             self.bot._check_stop()
             raise FastFlowError("刷新确认指令未完成")
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
+        while self._pending_wait.waiting():
             image = self.snap()
             debit_seen = self.pending is None
             if self.top_gate.ready(image, self.old_top, self.bot.shop_ready(), debit_seen, time.monotonic()):

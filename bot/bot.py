@@ -36,6 +36,7 @@ from .records import APP_VERSION, now, save_incident
 from .fast_shop import FastShop, FastFlowError
 from .purchase import PurchaseEvidence
 from .timing import RunTiming, measured, stage as timing_stage
+from .waiting import ResponseWait
 
 
 class BotStopped(BaseException):
@@ -113,6 +114,7 @@ class BookmarkBot:
             "soft_recover_deadline": 120,
             "ref_enabled": False,        # 调试-计数友情点数 (购买→取消), 默认关
             "fast_mode": True,
+            "result_timeout": 30,       # 结果观察上限，不是固定等待时间
         }
         if cfg:
             self.cfg.update(cfg)
@@ -188,12 +190,12 @@ class BookmarkBot:
     def _disable_fast_mode(self, reason):
         fast = self._fast
         # 接口仍可读，或普通截图明确显示游戏离开商店时，可先恢复后重连。
-        # 接口在正常商店中失效、非预期异常，以及恢复后再次失败，本局不再尝试。
+        # 正常商店中的接口失效及非预期异常沿用兼容回退，后端重连另行维护。
         retryable = (isinstance(reason, FastFlowError) and
                      (self.dev.fast_capture_active or
                       (self.v.img is not None and not self.shop_ready())))
         self._fast_failures += 1
-        self._fast_resume_pending = retryable and self._fast_failures < 2 and not self._fast_blocked
+        self._fast_resume_pending = retryable and not self._fast_blocked
         if not self._fast_resume_pending:
             self._fast_blocked = True
         self._close_capture()
@@ -219,16 +221,18 @@ class BookmarkBot:
             self.log("[refresh] 上一次刷新结果尚未确认，恢复游戏后将核对天空石数量")
 
     @measured("stages", "recovery", when=lambda self, *a, **kw: self._pending_refresh is not None, flatten=True)
-    def _confirm_recovered_refresh(self, timeout=8):
+    def _confirm_recovered_refresh(self, timeout=None):
         """回到商店后核实中断前的刷新，再恢复购买或发出新的刷新。"""
         tracker = self._pending_refresh
         if tracker is None:
             return True
         before = tracker.pending["before"] if tracker.pending is not None else None
-        deadline = time.monotonic() + timeout
-        unchanged_since = None
+        # 完整导航恢复完成后单独核对一次，不让启动耗时吃掉有效观察窗口。
+        wait = ResponseWait(self.log, self.cfg["result_timeout"] if timeout is None else timeout,
+                            "中断前的刷新结果")
         last_value = None
-        while time.monotonic() < deadline:
+        capture_warning = False
+        while wait.waiting():
             self._check_stop()
             if self.v.img is not None and self.shop_ready():
                 tracker.observe_refresh()
@@ -237,21 +241,15 @@ class BookmarkBot:
                     self.log("[refresh] 已确认中断前的刷新消耗 3 天空石，继续扫描本次商品")
                     return True
                 last_value = tracker.reader.read(self.v.img)
-                if last_value == before:
-                    if unchanged_since is None:
-                        unchanged_since = time.monotonic()
-                    elif time.monotonic() - unchanged_since >= .6:
-                        tracker.pending = None
-                        tracker.balance = before
-                        self._pending_refresh = None
-                        self.log("[refresh] 恢复后天空石数量未变化，上次刷新未计数；重新扫描当前商品后继续")
-                        return True
-                else:
-                    unchanged_since = None
-            else:
-                unchanged_since = None
             self._pause(.2)
-            self.snap()
+            try:
+                self.snap()
+            except Exception as error:
+                self.v.clear_frame()
+                self._last_region = None
+                if not capture_warning:
+                    self.log("[!] 恢复后截图暂不可用，继续核对刷新结果: %s" % error)
+                    capture_warning = True
         quantity = "未能读取" if last_value is None else str(last_value)
         self.end_reason = "游戏恢复后仍无法确认上一次刷新结果（天空石 %s → %s），停止本局并保留已确认统计" % (before, quantity)
         self.log("[!] " + self.end_reason)
@@ -1113,6 +1111,7 @@ class BookmarkBot:
                    "refresh_index": self.stats.refreshes, "confirmation_sent": False,
                    "started_at": now()}
         self._pending_purchase = attempt
+        wait = ResponseWait(self.log, self.cfg["result_timeout"], "购买结果")
         try:
             attempt["confirmation_sent"] = bool(self.dev.tap(*self.p["xy"]["商店_购买弹窗_确认"]))
         except Exception as error:
@@ -1121,15 +1120,22 @@ class BookmarkBot:
             self._check_stop()
             self.log("[!] 购买确认指令未返回成功，将只核对结果，不重复付款")
         self._pause(0.5)
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
+        capture_warning = False
+        while wait.waiting():
             self._check_stop()
             try:
                 captured = self.snap()
             except Exception as error:
-                raise PurchaseUnconfirmed("购买后截图失败，无法确认结果: %s" % error) from error
+                self.v.clear_frame()
+                self._last_region = None
+                captured = False
+                if not capture_warning:
+                    self.log("[!] 购买后截图暂不可用，继续核对结果: %s" % error)
+                    capture_warning = True
             if not captured:
-                raise PurchaseUnconfirmed("购买后截图失败，停止本局；本次购买结果尚未确认")
+                evidence.observe(None, time.monotonic())
+                self._pause(.12)
+                continue
             if self._observe_purchase():
                 return True
             self._pause(.12)
@@ -1394,6 +1400,11 @@ class BookmarkBot:
                     break
                 if not self._confirm_recovered_refresh():
                     self.save_anomaly("refresh_unconfirmed")
+                    break
+                if self._fast_resume_pending and self._fast_failures > 3:
+                    self.end_reason = "连续三次恢复后仍无法完成快速刷取，停止本局并保留已确认统计"
+                    self.log("[X] " + self.end_reason)
+                    self.save_anomaly("fast_recover_fail")
                     break
                 self._resume_fast_mode()
                 # --- 扫描当前屏。单帧采样 (2026-09-19 合成发光压力测试验证:

@@ -21,7 +21,7 @@ class FastResumeTests(unittest.TestCase):
         self.dev = SimpleNamespace(stop_event=threading.Event(), fast_capture_active=True,
             start_fast_capture=Mock(return_value=True), close=Mock())
         self.bot = BookmarkBot(self.dev, ROOT / 'point_2026.lua',
-            cfg={'save_dir': self.temp.name, 'max_refresh': 0}, log=Mock())
+            cfg={'save_dir': self.temp.name, 'max_refresh': 0, 'result_timeout': .8}, log=Mock())
         with Image.open(ROOT / 'tests/fixtures/fast_shop_top.png') as im:
             self.shop = im.convert('RGB')
         self.bot.v.set_frame(self.shop)
@@ -29,6 +29,14 @@ class FastResumeTests(unittest.TestCase):
         self.bot._persist_stats = Mock()
         self.fast = FastShop(self.bot)
         self.bot._fast = self.fast
+        self.clock = 0.
+        def pause(seconds):
+            self.bot._check_stop()
+            self.clock += seconds
+        self.bot._pause = Mock(side_effect=pause)
+        timer = patch('bot.bot.time.monotonic', side_effect=lambda: self.clock)
+        timer.start()
+        self.addCleanup(timer.stop)
 
     def test_temporary_flow_failure_can_reconnect_only_after_result_is_confirmed(self):
         self.fast.pending = {'paid': True, 'before': 13050}
@@ -120,16 +128,46 @@ class FastResumeTests(unittest.TestCase):
             fast.activate = Mock(return_value=True)
         return patch('bot.bot.FastShop', side_effect=fasts)
 
-    def test_second_failure_still_gets_ordinary_scan_instead_of_ending_task(self):
+    def test_stop_while_initial_wallet_is_unreadable_prevents_more_capture(self):
+        self.dev.screenshot = Mock(return_value=Image.new('RGB', (1280, 720)))
+        def pause(seconds):
+            self.clock += seconds
+            self.bot.request_stop()
+            self.bot._check_stop()
+        self.bot._pause.side_effect = pause
+        with self.assertRaises(BotStopped):
+            self.bot._start_fast_mode()
+        self.dev.screenshot.assert_called_once_with()
+
+    def test_second_flow_failure_recovers_fast_instead_of_switching_to_ordinary(self):
         first = Mock(scan_stock=Mock(side_effect=FastFlowError('first timeout')))
         second = Mock(scan_stock=Mock(side_effect=FastFlowError('second timeout')))
-        with self.prepare_run([first, second]) as factory:
+        third = Mock()
+        with self.prepare_run([first, second, third]) as factory:
             self.bot.run()
-        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(factory.call_count, 3)
         second.activate.assert_called_once_with(reconnect=True)
-        self.assertTrue(self.bot._fast_blocked)
-        self.assertEqual(self.bot.scan_and_buy.call_count, 2)
+        third.activate.assert_called_once_with(reconnect=True)
+        self.assertFalse(self.bot._fast_blocked)
+        self.bot.scan_and_buy.assert_not_called()
         self.assertEqual(self.bot.end_status, 'completed')
+
+    def test_persistent_flow_failure_has_a_finite_recovery_budget(self):
+        fasts = [Mock(scan_stock=Mock(side_effect=FastFlowError('persistent timeout')))
+                 for _ in range(4)]
+        with self.prepare_run(fasts) as factory:
+            self.bot.run()
+        self.assertEqual(factory.call_count, 4)
+        self.bot.scan_and_buy.assert_not_called()
+        self.assertEqual(self.bot.end_status, 'failed')
+        self.assertIn('连续三次恢复', self.bot.end_reason)
+
+    def test_initial_transient_unreadable_frame_is_retried_without_blocking_fast(self):
+        self.dev.screenshot = Mock(side_effect=[Image.new('RGB', (1280, 720)), self.shop])
+        self.bot._fast = None
+        self.assertTrue(self.bot._start_fast_mode())
+        self.assertEqual(self.dev.screenshot.call_count, 2)
+        self.assertFalse(self.bot._fast_blocked)
 
     def test_completed_new_fast_cycle_allows_later_independent_recovery(self):
         self.bot.cfg['max_refresh'] = 1

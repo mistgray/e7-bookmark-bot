@@ -74,17 +74,37 @@ class RestartRecoveryTests(unittest.TestCase):
         self.assertEqual(self.bot.stats.spent_diamond,3)
         self.dev.tap.assert_not_called()
 
-    def test_unchanged_quantity_requires_new_stable_shop_frames(self):
+    def test_unchanged_quantity_is_not_proof_that_refresh_was_cancelled(self):
         self.prepare_recovery()
         self.bot.v.set_frame(self.shop);self.bot.shop_ready=Mock(return_value=True)
         self.dev.screenshot.return_value=self.shop
         self.fast.reader.read.return_value=13050
-        self.assertTrue(self.bot._confirm_recovered_refresh())
-        self.assertGreaterEqual(self.clock,.6)
+        self.assertFalse(self.bot._confirm_recovered_refresh(timeout=1))
+        self.assertGreaterEqual(self.clock,1)
         self.assertGreaterEqual(self.dev.screenshot.call_count,3)
-        self.assertIsNone(self.bot._pending_refresh)
+        self.assertIs(self.bot._pending_refresh,self.fast)
+        self.assertIsNotNone(self.fast.pending)
         self.assertEqual(self.bot.stats.refreshes,0)
         self.assertEqual(self.bot.stats.spent_diamond,0)
+
+    def test_delayed_resource_change_after_recovery_is_counted_once(self):
+        for delay in (5, 10, 20):
+            with self.subTest(delay=delay):
+                self.clock = 0.
+                self.bot.stats.refreshes = 0
+                self.bot.stats.spent_diamond = 0
+                self.fast.pending = {'paid': True, 'before': 13050}
+                self.bot._pending_refresh = self.fast
+                self.bot.v.set_frame(self.shop)
+                self.bot.shop_ready = Mock(return_value=True)
+                self.dev.screenshot.return_value = self.shop
+                self.fast.reader.read = Mock(side_effect=lambda image:13050 if self.clock < delay else 13047)
+                self.assertTrue(self.bot._confirm_recovered_refresh())
+                self.assertTrue(self.bot._confirm_recovered_refresh())
+                self.assertGreaterEqual(self.clock, delay)
+                self.assertEqual(self.bot.stats.refreshes,1)
+                self.assertEqual(self.bot.stats.spent_diamond,3)
+                self.dev.tap.assert_not_called()
 
     def test_unexpected_quantity_stops_without_guessing_or_more_refreshes(self):
         self.prepare_recovery()

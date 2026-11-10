@@ -30,7 +30,7 @@ class PurchaseTests(unittest.TestCase):
         self.dev = SimpleNamespace(stop_event=threading.Event(),
             tap=Mock(return_value=True), screenshot=Mock(side_effect=lambda: self.frame.copy()))
         self.bot = BookmarkBot(self.dev, ROOT / 'point_2026.lua',
-                               cfg={'save_dir': self.temp.name}, log=Mock())
+                               cfg={'save_dir': self.temp.name, 'result_timeout': .8}, log=Mock())
         self.bot.v.set_frame(self.before)
         self.bot.shop_ready = Mock(return_value=True)
         self.bot.wait_for = Mock(return_value=True)
@@ -128,12 +128,43 @@ class PurchaseTests(unittest.TestCase):
                 self.assertFalse(evidence.observe(wrong.copy(), .2))
 
     def test_late_server_result_is_counted_once_without_more_payment(self):
-        self.dev.screenshot.side_effect = lambda: (self.before if self.clock < 5 else self.sold).copy()
+        for delay in (5, 10, 20):
+            with self.subTest(delay=delay):
+                self.clock = 0.
+                self.bot.cfg['result_timeout'] = 30
+                self.bot.v.set_frame(self.before)
+                self.dev.tap.reset_mock()
+                self.bot._persist_stats.reset_mock()
+                count = self.bot.stats.found[NAME]
+                self.dev.screenshot.side_effect = lambda: (self.before if self.clock < delay else self.sold).copy()
+                self.assertTrue(self.buy())
+                self.assertGreaterEqual(self.clock, delay)
+                self.assertEqual(self.bot.stats.found[NAME], count + 1)
+                self.assertEqual(self.dev.tap.call_count, 2)
+                self.bot._persist_stats.assert_called_once_with(purchase=NAME)
+
+    def test_transient_capture_failure_then_delivery_requires_new_evidence(self):
+        self.bot.cfg['result_timeout'] = 30
+        self.dev.screenshot.side_effect = [self.sold.copy(), None, self.sold.copy(), self.sold.copy()]
         self.assertTrue(self.buy())
-        self.assertGreaterEqual(self.clock, 5)
+        self.assertEqual(self.dev.screenshot.call_count, 4)
         self.assertEqual(self.bot.stats.found[NAME], 1)
         self.assertEqual(self.dev.tap.call_count, 2)
-        self.bot._persist_stats.assert_called_once_with(purchase=NAME)
+
+    def test_stop_during_extended_purchase_observation_sends_no_more_input(self):
+        self.bot.cfg['result_timeout'] = 30
+        self.frame = self.before
+        def pause(seconds):
+            self.clock += seconds
+            if self.clock >= 10:
+                self.bot.request_stop()
+            self.bot._check_stop()
+        self.bot._pause.side_effect = pause
+        with self.assertRaises(BotStopped):
+            self.buy()
+        self.assertLess(self.clock, 30)
+        self.assertEqual(self.dev.tap.call_count, 2)
+        self.assertIsNotNone(self.bot._pending_purchase)
 
     def test_failed_new_capture_invalidates_frame_and_cannot_use_first_sold_sample(self):
         self.dev.screenshot.side_effect = [self.sold.copy(), None]
