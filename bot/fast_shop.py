@@ -4,7 +4,8 @@ import time
 import numpy as np
 
 from .fast_vision import (load_assets, SkyReader, TopGate, ViewportGate, ncc,
-                          TOP_REGIONS, BOTTOM_REGIONS, TOP_CENTERS, BOTTOM_CENTERS)
+                          TOP_REGIONS, BOTTOM_REGIONS, TOP_CENTERS, BOTTOM_CENTERS,
+                          BOTTOM_SWIPE)
 from .timing import measured, stage
 
 BUY_POPUP = "cmp_国服神秘商店购买1"
@@ -233,9 +234,8 @@ class FastShop:
 
     @measured("stages", "scroll")
     def scroll_bottom(self):
-        sx, sy = self.bot.p["xy"]["商店_下滑起点"]
-        ex, ey = self.bot.p["xy"]["商店_下滑终点"]
-        if not self.bot.dev.swipe(sx, sy, ex, ey, ms=self.bot.p["int"].get("商店_下滑时长ms", 280)):
+        sx, sy, ex, ey, duration = BOTTOM_SWIPE
+        if not self.bot.dev.swipe(sx, sy, ex, ey, ms=duration):
             self.bot._check_stop()
             raise FastFlowError("下滑指令未完成")
         self.lower_gate.reset()

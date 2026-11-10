@@ -108,6 +108,42 @@ class FastFlowTests(unittest.TestCase):
         self.fast.buy_slot(1,upper=True)
         self.bot._pause.assert_not_called();self.dev.tap.assert_not_called()
 
+    def test_fast_scroll_uses_independent_gesture_and_waits_for_real_bottom(self):
+        self.dev.swipe=Mock(return_value=True)
+        with Image.open(ROOT/'tests/fixtures/fast_shop_bottom.png') as image:
+            self.dev.screenshot.return_value=image.convert('RGB')
+        # Shared navigation points are deliberately different; fast calibration stays independent.
+        self.bot.p['xy']['商店_下滑起点']=(460,610)
+        self.bot.p['xy']['商店_下滑终点']=(460,180)
+        self.bot.p['int']['商店_下滑时长ms']=350
+        self.fast.scroll_bottom()
+        self.dev.swipe.assert_called_once_with(470,620,470,360,ms=180)
+        self.assertGreaterEqual(self.clock,.08)
+        self.assertGreaterEqual(self.dev.screenshot.call_count,2)
+        self.assertEqual(self.bot.p['xy']['商店_下滑终点'],(460,180))
+        self.assertEqual(self.bot.p['int']['商店_下滑时长ms'],350)
+
+    def test_ordinary_scroll_and_return_to_top_keep_original_gestures(self):
+        self.dev.swipe=Mock(return_value=True)
+        self.bot.in_shop=Mock(return_value=True)
+        self.bot.snap()
+        with Image.open(ROOT/'tests/fixtures/fast_shop_bottom.png') as image:
+            self.dev.screenshot.return_value=image.convert('RGB')
+        with patch('bot.bot.time.sleep',return_value=None):
+            self.assertTrue(self.bot.scroll_down())
+            self.bot.scroll_up()
+        self.assertEqual(self.dev.swipe.call_args_list,
+            [unittest.mock.call(470,620,470,200,ms=280),
+             unittest.mock.call(470,200,470,620,ms=280)])
+
+    def test_shorter_fast_scroll_does_not_accept_a_view_still_at_top(self):
+        self.dev.swipe=Mock(return_value=True)
+        with self.assertRaisesRegex(FastFlowError,'下半屏四行尚未到位'):
+            self.fast.scroll_bottom()
+        self.dev.swipe.assert_called_once_with(470,620,470,360,ms=180)
+        self.assertGreaterEqual(self.clock,4)
+        self.assertEqual(self.bot.stats.refreshes,0)
+
     def test_free_refresh_does_not_use_previously_unloaded_lower_rows_as_change(self):
         self.fast.old_top=self.top.copy()
         self.fast.old_top.paste((0,0,0),(550,385,650,480))
