@@ -22,7 +22,7 @@ class FreeRefreshTests(unittest.TestCase):
         self.dev = SimpleNamespace(stop_event=threading.Event(), fast_capture_active=True,
             screenshot=Mock(), close=Mock())
         self.bot = BookmarkBot(self.dev, ROOT / 'point_2026.lua',
-            cfg={'save_dir': self.temp.name}, log=Mock())
+            cfg={'save_dir': self.temp.name, 'result_timeout': .8}, log=Mock())
         self.bot._persist_stats = Mock()
         self.bot.shop_ready = Mock(return_value=True)
         self.bot.tap = Mock(return_value=True)

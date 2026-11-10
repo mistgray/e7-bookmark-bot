@@ -8,6 +8,7 @@ from .fast_vision import (load_assets, SkyReader, TopGate, ViewportGate, ncc,
                           BOTTOM_SWIPE)
 from .timing import measured, stage
 from .waiting import ResponseWait
+from .network import NetworkRestart
 
 BUY_POPUP = "cmp_国服神秘商店购买1"
 REFRESH_POPUP = "cmp_国服神秘商店购买确认"
@@ -42,7 +43,7 @@ class FastShop:
             return False
         wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "商店画面与天空石数量")
         while wait.waiting():
-            image = self.snap()
+            image = self.snap(wait=wait)
             if self.bot.shop_ready():
                 self.balance = self.reader.read(image)
                 if self.balance is not None:
@@ -66,6 +67,9 @@ class FastShop:
             self.bot.stats.spent_diamond += 3
         self.balance = balance
         self.pending = None
+        reset_network = getattr(self.bot, '_reset_network_recovery', None)
+        if callable(reset_network):
+            reset_network()
         self.bot._persist_stats()
         self.bot.log("[refresh] 第 %d 次完成  [进度] 书签%d 奖牌%d 金币-%d 天空石-%d" %
                      (self.bot.stats.refreshes,
@@ -73,9 +77,13 @@ class FastShop:
                       self.bot.stats.found.get("mul_神秘奖牌", 0),
                       self.bot.stats.spent_gold, self.bot.stats.spent_diamond))
 
-    def snap(self, require_native=True):
+    def snap(self, require_native=True, wait=None):
         if not self.bot.snap():
             raise FastFlowError("截图失败，当前画面已作废")
+        if not self.bot._resolve_network(wait or self._pending_wait):
+            if self.bot._network_prompt() is not None:
+                raise NetworkRestart("网络响应仍未恢复，转入游戏页面恢复")
+            raise FastFlowError("网络等待后尚未取得可读取的画面")
         self.observe_refresh()
         if require_native and not self.bot.dev.fast_capture_active:
             raise FastFlowError("快速截图已切换为普通截图")
@@ -96,7 +104,7 @@ class FastShop:
             if not self._pending_wait.waiting():
                 raise FastFlowError("已发送刷新确认，天空石数量变化尚未确认")
             self.bot._pause(.04)
-            self.snap(require_native=False)
+            self.snap(require_native=False, wait=self._pending_wait)
 
     def changed_unpurchased_row(self, image):
         """对比同一商品位，排除售罄与尚未加载的旧图造成的假变化。"""
@@ -162,7 +170,9 @@ class FastShop:
             deadline = time.monotonic() + 3
             while hit is None and time.monotonic() < deadline:
                 self.bot._pause(.04)
+                network_elapsed = self.bot._network_elapsed
                 self.snap()
+                deadline += self.bot._network_elapsed - network_elapsed
                 if self.bot.shop_ready():
                     hit = self._hit(region, center, self.expected_targets[slot])
             if hit is None:
@@ -182,7 +192,9 @@ class FastShop:
             gate.reset()
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
+                network_elapsed = self.bot._network_elapsed
                 image = self.snap()
+                deadline += self.bot._network_elapsed - network_elapsed
                 if gate.update(image, self.bot.shop_ready(), time.monotonic()):
                     hit = self._hit(region, center, name)
                     if hit is not None:
@@ -229,7 +241,7 @@ class FastShop:
         context = self.purchase_context
         wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "购买确认弹窗")
         while wait.waiting():
-            self.snap(require_native=False)
+            self.snap(require_native=False, wait=wait)
             if self.bot.v.cmp(BUY_POPUP) is not None:
                 return True
             if (not retried and time.monotonic() - started >= .65
@@ -251,7 +263,9 @@ class FastShop:
         self.lower_gate.reset()
         deadline = time.monotonic() + 4
         while time.monotonic() < deadline:
+            network_elapsed = self.bot._network_elapsed
             image = self.snap()
+            deadline += self.bot._network_elapsed - network_elapsed
             if self.lower_gate.update(image, self.bot.shop_ready(), time.monotonic()):
                 return
             self.bot._pause(.04)
@@ -268,7 +282,7 @@ class FastShop:
         self.upper_gate.reset()
         wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "刷新确认窗口或免费刷新结果")
         while wait.waiting():
-            image = self.snap()
+            image = self.snap(wait=wait)
             if self.bot.v.cmp(REFRESH_POPUP) is not None:
                 break
             clear = self.bot.shop_ready()
@@ -288,7 +302,7 @@ class FastShop:
             self.bot._check_stop()
             raise FastFlowError("刷新确认指令未完成")
         while self._pending_wait.waiting():
-            image = self.snap()
+            image = self.snap(wait=self._pending_wait)
             debit_seen = self.pending is None
             if self.top_gate.ready(image, self.old_top, self.bot.shop_ready(), debit_seen, time.monotonic()):
                 return True

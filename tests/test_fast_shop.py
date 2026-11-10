@@ -92,7 +92,7 @@ class FastFlowTests(unittest.TestCase):
         self.stop=threading.Event()
         self.dev=SimpleNamespace(stop_event=self.stop,fast_capture_active=True,
             screenshot=Mock(),tap=Mock(return_value=True),close=Mock())
-        self.bot=BookmarkBot(self.dev,ROOT/'point_2026.lua',cfg={'save_dir':self.tmp.name},log=Mock())
+        self.bot=BookmarkBot(self.dev,ROOT/'point_2026.lua',cfg={'save_dir':self.tmp.name,'result_timeout':.8},log=Mock())
         self.fast=FastShop(self.bot);self.bot._fast=self.fast
         with Image.open(ROOT/'tests/fixtures/fast_shop_top.png') as im:self.top=im.convert('RGB')
         self.dev.screenshot.return_value=self.top

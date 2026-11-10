@@ -37,6 +37,7 @@ from .fast_shop import FastShop, FastFlowError
 from .purchase import PurchaseEvidence
 from .timing import RunTiming, measured, stage as timing_stage
 from .waiting import ResponseWait
+from .network import detect_network_prompt, NetworkRestart, NetworkUnavailable
 
 
 class BotStopped(BaseException):
@@ -143,7 +144,100 @@ class BookmarkBot:
         self._fast_blocked = False
         self._fast_failures = 0
         self._fast_resumed_at = None
+        self._network_frame = None
+        self._network_cached = None
+        self._network_kind = None
+        self._network_retry_latched = False
+        self._network_latched_kind = None
+        self._network_retries = 0
+        self._network_restarts = 0
+        self._network_elapsed = 0.
         self.timings = RunTiming()
+
+    def _network_prompt(self):
+        image = self.v.img
+        if image is None:
+            return None
+        if image is not self._network_frame:
+            self._network_frame = image
+            self._network_cached = detect_network_prompt(self.v)
+        if self._network_cached is None and self._network_retry_latched:
+            if self.shop_ready() or self.in_lobby() or self._on_health_notice() or self._on_announcement():
+                self._network_retry_latched = False
+        return self._network_cached
+
+    def _reset_network_recovery(self):
+        self._network_retries = 0
+        self._network_restarts = 0
+        self._network_retry_latched = False
+
+    def _network_step(self, wait=None, recovering=False):
+        """只处理当前新图中的明确提示；倒计时、加载期间不点击。"""
+        prompt = self._network_prompt()
+        if prompt is None:
+            self._network_kind = None
+            return False
+        if prompt.kind != self._network_kind:
+            self._network_kind = prompt.kind
+            if prompt.kind == 'loading':
+                self.log("[network] 游戏正在加载或重连，等待响应")
+            elif prompt.kind == 'retry_wait':
+                self.log("[network] 尚未识别到可点击重试提示，继续等待网络重连")
+        if prompt.kind in ('loading', 'retry_wait'):
+            self._network_retry_latched = False
+            if prompt.kind == 'retry_wait' and wait is not None:
+                wait.network_countdown()
+            return True
+        if self._network_retry_latched and prompt.kind == self._network_latched_kind:
+            return True
+        if prompt.kind == 'retry_ready' and self._network_retries >= 3:
+            raise NetworkUnavailable("连续三次网络重试仍未恢复，停止本局并保留已确认统计")
+        if prompt.kind == 'disconnect' and not recovering and self._network_restarts >= 3:
+            raise NetworkUnavailable("服务器连接反复中断，停止本局并保留已确认统计")
+        self._check_stop()
+        self._network_retry_latched = True
+        self._network_latched_kind = prompt.kind
+        self._last_action = {"point": "网络重试" if prompt.kind == 'retry_ready' else "服务器重连",
+                             "position": prompt.action, "at": now()}
+        sent = self.dev.tap(*prompt.action, jitter=0)
+        self._previous_frame = (self.v.img, self._frame_at)
+        self.v.clear_frame()
+        self._last_region = None
+        if not sent:
+            self._check_stop()
+            raise NetworkUnavailable("网络提示的点击未返回成功，停止本局并保留待核实操作")
+        if prompt.kind == 'retry_ready':
+            self._network_retries += 1
+            self.log("[network] 已点击网络重试，继续核对原操作结果")
+            if wait is not None:
+                wait.network_retried()
+            return True
+        self.log("[network] 服务器连接已中断，重新连接游戏")
+        if self._pending_purchase is not None:
+            raise PurchaseUnconfirmed("购买后服务器连接中断，当前购买结果待核实；停止本局，不重复付款")
+        if not recovering:
+            self._network_restarts += 1
+            raise NetworkRestart("服务器连接中断，转入游戏恢复流程")
+        return True
+
+    def _resolve_network(self, wait=None):
+        """网络提示处理后重新截图；调用方只获得恢复后的画面。"""
+        started = time.monotonic()
+        handled = False
+        try:
+            while self._network_step(wait):
+                handled = True
+                if wait is None:
+                    wait = ResponseWait(self.log, self.cfg['result_timeout'], "网络恢复结果")
+                if not wait.waiting():
+                    return False
+                self._pause(.2)
+                if not self.snap():
+                    return False
+            return self.v.img is not None
+        finally:
+            if handled:
+                self._network_elapsed += time.monotonic() - started
 
     def _start_fast_mode(self, recovering=False):
         if (not self.cfg.get("fast_mode") or self._fast_blocked
@@ -164,6 +258,12 @@ class BookmarkBot:
             self.log("[!] 快速刷取%s未成功，本局继续使用普通模式" % (
                 "重新开启" if recovering else "开启"))
         except Exception as error:
+            if isinstance(error, NetworkRestart):
+                self._fast_resume_pending = True
+                self._close_capture()
+                raise
+            if isinstance(error, NetworkUnavailable):
+                raise
             self.log("[!] 快速刷取%s失败，本局使用普通模式: %s" % (
                 "恢复" if recovering else "开启", error))
         self._close_capture()
@@ -191,10 +291,12 @@ class BookmarkBot:
         fast = self._fast
         # 接口仍可读，或普通截图明确显示游戏离开商店时，可先恢复后重连。
         # 正常商店中的接口失效及非预期异常沿用兼容回退，后端重连另行维护。
-        retryable = (isinstance(reason, FastFlowError) and
+        network_restart = isinstance(reason, NetworkRestart)
+        retryable = network_restart or (isinstance(reason, FastFlowError) and
                      (self.dev.fast_capture_active or
                       (self.v.img is not None and not self.shop_ready())))
-        self._fast_failures += 1
+        if not network_restart:
+            self._fast_failures += 1
         self._fast_resume_pending = retryable and not self._fast_blocked
         if not self._fast_resume_pending:
             self._fast_blocked = True
@@ -234,6 +336,8 @@ class BookmarkBot:
         capture_warning = False
         while wait.waiting():
             self._check_stop()
+            if self.v.img is not None and not self._resolve_network(wait):
+                continue
             if self.v.img is not None and self.shop_ready():
                 tracker.observe_refresh()
                 if tracker.pending is None:
@@ -345,6 +449,8 @@ class BookmarkBot:
         while time.time() - t0 < timeout:
             self._check_stop()
             if self.snap():
+                if not self._resolve_network():
+                    return False
                 if check_fn(self.v):
                     return True
             rand_sleep(*interval)
@@ -368,7 +474,8 @@ class BookmarkBot:
         判定顺序即优先级 (前面的页面可能结构上像后面的):
           signin      每日签到 (遮挡大厅，优先按返回关闭)
           announce    公告窗 (含金tab+深窗体, 必须先于 white: 窗体四周可能偏亮)
-          disconnect  断线提示
+          disconnect  服务器连接中断
+          network_retry / network_wait / network_loading  可重试、倒计时及加载
           shop        秘密商店 (锚点已含暗色守卫, 白屏不会误报)
           lobby       大厅
           health      健康忠告 (白屏黑字, 结构判定, 含淡入淡出中间态)
@@ -377,6 +484,8 @@ class BookmarkBot:
         每个页面的下一跳 (状态转移约定):
           health/white → announce → (点X) → lobby → shop
           disconnect   → health → announce → ...
+          network_retry → 点击明确重试提示 → 原页面及原操作结果
+          network_wait / network_loading → 不点击，继续观察
           signin       → (返回键) → lobby
         """
         if img is not None:
@@ -385,8 +494,10 @@ class BookmarkBot:
             return "signin"
         if self._on_announcement():
             return "announce"
-        if self._on_disconnect_hint():
-            return "disconnect"
+        prompt = self._network_prompt()
+        if prompt is not None:
+            return {'disconnect':'disconnect', 'retry_ready':'network_retry',
+                    'retry_wait':'network_wait', 'loading':'network_loading'}[prompt.kind]
         if self.in_shop():
             return "shop"
         if self.in_lobby():
@@ -515,6 +626,9 @@ class BookmarkBot:
                 continue
             if self._close_daily_signin():
                 continue
+            if self._network_step(recovering=True):
+                self._pause(.2)
+                continue
             if self.in_lobby():
                 self._pause(4.0)    # 大厅入场动画期间侧栏不可交互 (实测)
                 return True
@@ -523,9 +637,6 @@ class BookmarkBot:
             if self._on_announcement() or self._on_health_notice():
                 self.log("[nav] 检测到公告或健康游戏提示, 尝试恢复游戏")
                 return "recover"
-            if self._on_disconnect_hint():
-                self._click_through_disconnect()
-                continue
             if self._menu_lit():
                 pre = self._frame_gray()
                 self.tap("菜单按钮", jitter=0)   # 导航关键点: 无抖动
@@ -544,6 +655,9 @@ class BookmarkBot:
                 self._pause(0.6)
                 if not self.snap():
                     continue
+                if self._network_prompt() is not None:
+                    changed = True
+                    break
                 if self.in_lobby() or self.in_shop():
                     break
                 if self._mad(pre, self._frame_gray()) > 5:
@@ -660,14 +774,12 @@ class BookmarkBot:
         固定色值 cmp 必然漏检, 必须用灰度模板匹配 (TM_CCOEFF_NORMED 对
         亮度线性调制免疫, 实测调暗/调亮/抬底后得分 0.993~1.000)。
         """
-        return self.v.find_template("disconnect",
-                                    region=(100, 260, 1180, 520)) is not None
+        prompt = self._network_prompt()
+        return prompt is not None and prompt.kind == 'disconnect'
 
     def _click_through_disconnect(self):
-        """断线提示 = 点任意处一次即断线, 进入忠告→公告流程。"""
-        self.log("[boot] 检测到断线提示, 尝试关闭 ...")
-        self.dev.tap(*self.p["xy"]["商店_立即更新"], jitter=0)
-        self._pause(3.0)
+        """明确的网络提示优先处理，导航阶段继续按后续页面推进。"""
+        return self._network_step(recovering=True)
 
     def _wait_announcement(self, timeout=60):
         """健康忠告后等待公告界面出现 (掉线时序: 忠告 → 加载 → 公告)。
@@ -684,6 +796,10 @@ class BookmarkBot:
                 self._pause(1.0)
                 continue
             page = self.classify_page()
+            if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
+                self._network_step(recovering=True)
+                self._pause(.2)
+                continue
             if page == "signin":
                 return True             # 交给恢复阶段按返回关闭，不执行加载期补点
             if page == "announce":
@@ -727,6 +843,9 @@ class BookmarkBot:
                 self._pause(1.0)
                 continue
             if self._close_daily_signin():
+                continue
+            if self._network_step(recovering=True):
+                self._pause(.2)
                 continue
             if self.in_lobby():
                 self.log("[announce] 已回到大厅 (共点击 %d 次)" % clicks)
@@ -790,6 +909,10 @@ class BookmarkBot:
                 self._pause(0.5)
                 continue
             page = self.classify_page()
+            if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
+                self._network_step(recovering=True)
+                self._pause(.2)
+                continue
             if page == "shop":
                 self._pause(0.6)            # 二次确认: 亮色画面偶发瞬时误命中
                 if self.snap() and self.classify_page() == "shop":
@@ -884,8 +1007,9 @@ class BookmarkBot:
             if page == "signin":
                 self._close_daily_signin()
                 continue
-            if page == "disconnect":
-                self._click_through_disconnect()
+            if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
+                self._network_step(recovering=True)
+                self._pause(.2)
                 continue
             if page == "announce":
                 # 公告明确捕获后才执行: 点X → 加载期每5s点击 → 大厅
@@ -1023,6 +1147,8 @@ class BookmarkBot:
             for fi in range(frames):
                 if not self.snap():
                     raise ScanIncomplete("扫描截图失败")
+                if not self._resolve_network():
+                    raise ScanIncomplete("网络等待后尚未取得可扫描的画面")
                 if not self.shop_ready():
                     raise ScanIncomplete("扫描时商店页面未就绪")
                 hit = self._find_target(region, tried)
@@ -1136,6 +1262,10 @@ class BookmarkBot:
                 evidence.observe(None, time.monotonic())
                 self._pause(.12)
                 continue
+            if self._network_prompt() is not None:
+                evidence.observe(None, time.monotonic())
+                if not self._resolve_network(wait):
+                    continue
             if self._observe_purchase():
                 return True
             self._pause(.12)
@@ -1153,6 +1283,7 @@ class BookmarkBot:
         name = attempt["name"]
         # 先清除待核实状态，避免保存异常或停止收尾重复计数。
         self._pending_purchase = None
+        self._reset_network_recovery()
         self.stats.spent_gold += self._unit_price(name)
         self.stats.found[name] = self.stats.found.get(name, 0) + 1
         self._persist_stats(purchase=name)
@@ -1387,7 +1518,10 @@ class BookmarkBot:
                     self.log("[X] 无法进入秘密商店, 退出")
                     self.end_reason = "无法进入秘密商店"
                     return self.stats
-                self._start_fast_mode()
+                try:
+                    self._start_fast_mode()
+                except NetworkRestart:
+                    pass  # 下方循环先恢复页面，保留重新开启快速流程的请求。
             self.timings.begin_round(self.stats, initial=True)
 
             scan_retries = 0
@@ -1398,15 +1532,20 @@ class BookmarkBot:
                     self.log("[X] 无法恢复商店页面, 退出")
                     self.end_reason = "无法恢复商店页面"
                     break
-                if not self._confirm_recovered_refresh():
-                    self.save_anomaly("refresh_unconfirmed")
-                    break
-                if self._fast_resume_pending and self._fast_failures > 3:
-                    self.end_reason = "连续三次恢复后仍无法完成快速刷取，停止本局并保留已确认统计"
-                    self.log("[X] " + self.end_reason)
-                    self.save_anomaly("fast_recover_fail")
-                    break
-                self._resume_fast_mode()
+                try:
+                    if not self._confirm_recovered_refresh():
+                        self.save_anomaly("refresh_unconfirmed")
+                        break
+                    if self._fast_resume_pending and self._fast_failures > 3:
+                        self.end_reason = "连续三次恢复后仍无法完成快速刷取，停止本局并保留已确认统计"
+                        self.log("[X] " + self.end_reason)
+                        self.save_anomaly("fast_recover_fail")
+                        break
+                    self._resume_fast_mode()
+                except NetworkRestart as error:
+                    if self._fast is not None:
+                        self._disable_fast_mode(error)
+                    continue
                 # --- 扫描当前屏。单帧采样 (2026-09-19 合成发光压力测试验证:
                 #     色锚点失效时模板兜底扛到 glow=0.5, 远超真实发光强度;
                 #     frames=2 在无目标轮 (约95%) 白拍一帧+0.25s) ---
@@ -1429,8 +1568,12 @@ class BookmarkBot:
                             self.scan_and_buy()
                     if not self.shop_ready():
                         raise ScanIncomplete("扫描结束时商店页面未就绪")
-                except PurchaseUnconfirmed:
+                except (PurchaseUnconfirmed, NetworkUnavailable):
                     raise
+                except NetworkRestart as error:
+                    if self._fast is not None:
+                        self._disable_fast_mode(error)
+                    continue
                 except Exception as e:
                     if self._fast is not None:
                         self._disable_fast_mode(e)
@@ -1453,6 +1596,7 @@ class BookmarkBot:
                     self._scroll_offset = 0
                 scan_retries = 0
                 self.timings.end_round(self.stats, scanned=True)
+                self._reset_network_recovery()
                 # 重新开启后，必须完成新的一刷及其全部商品扫描，才重置连续失败数。
                 if (self._fast is not None and self._fast_resumed_at is not None
                         and self.stats.refreshes > self._fast_resumed_at):
@@ -1484,7 +1628,13 @@ class BookmarkBot:
                 # --- 刷新: 失败静默重试 (下轮循环重新扫描+刷新);
                 #     连续 3 次未生效才走恢复; 离店由上方自检处理 ---
                 self.timings.begin_round(self.stats)
-                if not self.refresh():
+                try:
+                    refreshed = self.refresh()
+                except NetworkRestart as error:
+                    if self._fast is not None:
+                        self._disable_fast_mode(error)
+                    continue
+                if not refreshed:
                     self.timings.event("refresh_failures")
                     self._refresh_fails += 1
                     if self._refresh_fails >= 3:
@@ -1503,6 +1653,10 @@ class BookmarkBot:
                 if self.stats.refreshes % 10 == 0 and not getattr(self, "session", None):
                     self._persist_stats()
 
+        except NetworkUnavailable as error:
+            self.end_reason = str(error)
+            self.log("[X] " + self.end_reason)
+            self.save_anomaly("network_unavailable")
         except PurchaseUnconfirmed as error:
             self.end_reason = str(error)
             self.log("[X] " + self.end_reason)
