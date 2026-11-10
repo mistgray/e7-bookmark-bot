@@ -52,6 +52,8 @@ def ncc(search, template):
 
 def _icon_edges(rgb):
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    # 图标边缘存在细微渲染差异；仅平滑定位图像，不处理金额数字。
+    gray = cv2.GaussianBlur(gray, (3, 3), .8)
     return cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0),
                          cv2.Sobel(gray, cv2.CV_32F, 0, 1))
 

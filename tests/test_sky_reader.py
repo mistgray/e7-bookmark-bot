@@ -30,6 +30,12 @@ class SkyReaderTests(unittest.TestCase):
             image.paste(header, (845, 7))
             self.assertEqual(self.reader.read(image), 13229)
 
+    def test_minor_icon_rendering_variation_does_not_block_complete_digits(self):
+        with Image.open(FIXTURES / "sky_header_render_variation.png") as header:
+            image = Image.new("RGB", (1280, 720))
+            image.paste(header, (845, 7))
+            self.assertEqual(self.reader.read(image), 13224)
+
     def test_one_through_six_digits_with_icon_reflow_and_commas(self):
         # 六位为合成样本，暂无六位实图；1 的窄笔画也须通过。
         for amount in (0, 1, 8, 11, 99, 100, 101, 111, 739, 999, 1000, 1002,
@@ -73,6 +79,14 @@ class SkyReaderTests(unittest.TestCase):
         image = make_wallet(13047)
         image.paste((42, 32, 26), (840, 7, 884, 55))
         self.assertIsNone(self.reader.read(image))
+
+    def test_gold_icon_cannot_substitute_for_sky_icon(self):
+        with Image.open(FIXTURES / "fast_shop_top.png") as source:
+            image = source.convert("RGB")
+            image.paste((42, 32, 26), (800, 7, 980, 57))
+            image.paste(source.crop((690, 13, 718, 52)), (856, 13))
+            image.paste(source.crop((883, 20, 955, 48)), (883, 20))
+            self.assertIsNone(self.reader.read(image))
         image = make_wallet(13047)
         with Image.open(FIXTURES / "fast_shop_top.png") as source:
             image.paste(source.crop((856, 13, 884, 52)), (805, 13))
