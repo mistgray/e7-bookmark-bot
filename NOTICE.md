@@ -7,7 +7,7 @@
 ## 参考项目
 
 - [boluokk/e7Helper](https://github.com/boluokk/e7Helper)：项目起步阶段了解商店自动化流程和识别方式时的参考。其公开仓库采用 Apache-2.0，许可文本见 [原项目 LICENSE](https://github.com/boluokk/e7Helper/blob/master/LICENSE)。
-- [Ricardo1503449/E7auto](https://github.com/Ricardo1503449/E7auto)：后续流程机制对照，涉及购买结果确认、滚动核验和阶段计时。
+- [Ricardo1503449/E7auto](https://github.com/Ricardo1503449/E7auto)：本项目开发较后期查阅的同类工具，仅对少量流程判断和验证方法作有限对照。主体功能与主要流程在此之前已独立实现，后续改进按本项目的 MuMu 场景和实测结果完成。
 
 当前助手围绕 Windows＋MuMu 使用 Python 实现设备控制、图色识别、刷取与恢复，并提供运势评价和刷取历史。识别点位、颜色和模板根据国服画面持续实测、校准与重建。
 
