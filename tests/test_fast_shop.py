@@ -39,7 +39,7 @@ class FastVisionTests(unittest.TestCase):
         self.assertFalse(gate.update(moved,True,.14))
         self.assertFalse(gate.update(self.top,True,.18))
 
-    def test_fewer_wallet_digits_use_the_same_verified_glyphs(self):
+    def test_erased_leading_digit_is_not_a_smaller_complete_wallet(self):
         reader=SkyReader(self.assets)
         image=self.top.copy()
         # Remove the leftmost "1" from the actual 13047 header, retaining the other glyphs.
@@ -51,7 +51,7 @@ class FastVisionTests(unittest.TestCase):
         digits=sorted((x,y,w,h) for x,y,w,h,area in stats[1:] if h>=10 and w>=3)
         x,y,w,h=digits[0]
         image.paste((0,0,0),(880+x,19+y,880+x+w,19+y+h))
-        self.assertEqual(reader.read(image),3047)
+        self.assertIsNone(reader.read(image))
 
     def test_gap_and_obscuring_restart_stability(self):
         gate=ViewportGate(self.assets,upper=True)

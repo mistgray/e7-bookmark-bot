@@ -15,7 +15,9 @@ BOTTOM_REGIONS = ((540, 152, 670, 278), (540, 297, 670, 423),
 TOP_CENTERS = (179, 324, 469, 614)
 BOTTOM_CENTERS = (251, 396, 541, 686)
 ICON_Y = (95, 240, 385, 530)
-SKY_BOX = (880, 19, 958, 48)
+SKY_ICON_SEARCH = (800, 7, 980, 57)
+# 1280×720 顶栏金额右对齐；窄字形和抗锯齿允许少量笔画偏移。
+SKY_TEXT_RIGHT = (946, 954)
 
 
 class FastAssets:
@@ -26,6 +28,8 @@ class FastAssets:
         for name in ("button", "count_zero", "count_one", "refresh_cost"):
             with Image.open(directory / (name + ".png")) as image:
                 setattr(self, name, np.asarray(image.convert("L")).copy())
+        with Image.open(directory / "sky_icon.png") as image:
+            self.sky_icon = np.asarray(image.convert("RGB")).copy()
         with np.load(str(directory / "sky_digits.npz"), allow_pickle=False) as archive:
             self.digits = {str(i): archive[str(i)].copy() for i in range(10)}
         for digit, examples in self.digits.items():
@@ -44,31 +48,79 @@ def ncc(search, template):
     return float(cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED).max())
 
 
+def _icon_edges(rgb):
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    return cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0),
+                         cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+
+
 class SkyReader:
     def __init__(self, assets):
         self.digits = assets.digits
+        self.icon = assets.sky_icon
+        self.icon_edges = _icon_edges(self.icon)
 
     def read(self, image):
-        pixels = np.asarray(image.crop(SKY_BOX).convert("RGB")).astype(np.int16)
+        if image.size != (1280, 720):
+            return None
+        left, top = SKY_ICON_SEARCH[:2]
+        rgb = np.asarray(image.crop(SKY_ICON_SEARCH).convert("RGB"))
+        # 轮廓减小购买光效、背景底色变化对图标定位的影响。
+        scores = cv2.matchTemplate(_icon_edges(rgb), self.icon_edges,
+                                   cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .92:
+            return None
+        # 排除另一个同样可信的图标；相邻像素属于同一匹配峰。
+        scores[max(0, y - 4):y + 5, max(0, x - 8):x + 9] = -1
+        if float(scores.max()) > score - .05:
+            return None
+        if not 11 <= top + y <= 15:
+            return None
+        start = x + self.icon.shape[1] - 1
+        pixels = rgb[y + 7:y + 35, start:].astype(np.int16)
         mask = ((pixels.min(axis=2) > 200) &
                 (pixels.max(axis=2) - pixels.min(axis=2) < 50)).astype("uint8") * 255
         _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
-        parts = []
+        parts, punctuation = [], []
         for ident, (x, y, width, height, area) in enumerate(stats[1:], 1):
-            if height >= 10 and width >= 3:
+            if area < 3:
+                continue
+            if 14 <= height <= 16 and 3 <= width <= 12 and 5 <= y <= 7:
                 glyph = (labels[y:y + height, x:x + width] == ident).astype("float32")
-                parts.append((x, cv2.resize(glyph, (14, 24), interpolation=cv2.INTER_LINEAR)))
-        # 单个数字使用相同字形；当前裁切区域最多容纳五位。
-        if not 1 <= len(parts) <= 5:
+                parts.append((x, y, width, height,
+                              cv2.resize(glyph, (14, 24), interpolation=cv2.INTER_LINEAR)))
+            elif 2 <= width <= 4 and 4 <= height <= 7 and 16 <= y <= 21:
+                punctuation.append((x, y, width, height))
+            else:
+                # 大小不符或碰到取框边缘的笔画不能静默丢弃。
+                return None
+        if not 1 <= len(parts) <= 6:
             return None
-        result = []
-        for _, part in sorted(parts, key=lambda item: item[0]):
+        parts.sort(key=lambda item: item[0])
+        if (not 2 <= parts[0][0] - 1 <= 9
+                or not SKY_TEXT_RIGHT[0] <= left + start + parts[-1][0] + parts[-1][2] <= SKY_TEXT_RIGHT[1]
+                or max(p[1] for p in parts) - min(p[1] for p in parts) > 1
+                or max(p[3] for p in parts) - min(p[3] for p in parts) > 1):
+            return None
+        tokens = []
+        for x, y, width, height, part in parts:
             scores = sorted((float(np.mean((examples - part) ** 2, axis=(1, 2)).min()), digit)
                             for digit, examples in self.digits.items())
             if scores[0][0] > .17 or scores[1][0] - scores[0][0] < .015:
                 return None
-            result.append(scores[0][1])
-        return int("".join(result))
+            tokens.append((x, width, scores[0][1]))
+        for x, y, width, height in punctuation:
+            if not 2 <= y + height - max(p[1] + p[3] for p in parts) <= 5:
+                return None
+            tokens.append((x, width, ","))
+        tokens.sort()
+        if any(not 1 <= b[0] - (a[0] + a[1]) <= 8 for a, b in zip(tokens, tokens[1:])):
+            return None
+        text = "".join(token[2] for token in tokens)
+        value = int("".join(token[2] for token in tokens if token[2] != ","))
+        # 逗号和首尾间距同时核对，避免只读到被裁切金额的一部分。
+        return value if text == format(value, ",") else None
 
 
 def compare_rows(before, after, regions, threshold=.98, tolerance=1, inset=25):
