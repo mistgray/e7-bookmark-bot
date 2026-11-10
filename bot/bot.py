@@ -64,6 +64,14 @@ ANNOUNCE = "cmp_公告界面"
 HEALTH = "cmp_健康忠告"
 DAILY_SIGNIN = "cmp_每日签到"
 COLLAB_SIGNIN = "cmp_联动签到"
+NETWORK_PAGES = ('disconnect', 'network_retry', 'network_wait', 'network_loading')
+PAGE_LABELS = {
+    'signin': '每日签到', 'announce': '公告', 'shop': '秘密商店', 'lobby': '大厅',
+    'health': '健康游戏忠告', 'startup': '游戏启动画面', 'white': '白屏或白色过渡画面',
+    'disconnect': '服务器连接中断提示', 'network_retry': '可点击的网络重试提示',
+    'network_wait': '网络重连倒计时或等待提示', 'network_loading': '网络加载画面',
+    'unknown': '尚未识别的界面', 'capture_failed': '尚未取得有效画面',
+}
 # 断线提示不用 cmp: 半透明混色导致文字色随背景变化 (用户指出), 改用模板 disconnect
 
 # 已知弹窗 → 关闭方式 (弹窗清扫层用, 幂等)
@@ -152,6 +160,7 @@ class BookmarkBot:
         self._network_retries = 0
         self._network_restarts = 0
         self._network_elapsed = 0.
+        self._nav_pages = {}
         self.timings = RunTiming()
 
     def _network_prompt(self):
@@ -480,6 +489,7 @@ class BookmarkBot:
           lobby       大厅
           health      健康忠告 (白屏黑字, 结构判定, 含淡入淡出中间态)
           white       其它白色画面 (白色加载页/白闪: 动作=等待)
+          startup     Android 游戏启动图标 (等待启动引导)
           unknown     未知 (动作=清扫/回大厅)
         每个页面的下一跳 (状态转移约定):
           health/white → announce → (点X) → lobby → shop
@@ -506,7 +516,20 @@ class BookmarkBot:
             return "health"
         if self._is_white_frame():
             return "white"
+        if self._on_startup_screen():
+            return "startup"
         return "unknown"
+
+    def _on_startup_screen(self):
+        """当前国服启动图标及均匀暗底；不把普通未知页面当作启动。"""
+        if self.v.img is None or self.v.img.size != (1280, 720):
+            return False
+        samples = [self.v.color_at(x, y) for x, y in
+                   ((100,150), (1100,150), (100,600), (1100,600), (640,120))]
+        values = [channel for color in samples for channel in color]
+        if min(values) < 10 or max(values) > 110 or max(values) - min(values) > 12:
+            return False
+        return self.v.find_template('startup', region=(460,190,820,530), thresh=.90) is not None
 
     @measured("operations", "recognition.page")
     def in_shop(self):
@@ -557,8 +580,7 @@ class BookmarkBot:
         self._check_stop()
         if not self._on_daily_signin():
             return False
-        self.log("[signin] 检测到每日签到, 按返回关闭")
-        self.dev.back()
+        self._nav_input("检测到每日签到，尝试按返回关闭")
         self._pause(1.2)
         self.snap()
         return True
@@ -605,11 +627,64 @@ class BookmarkBot:
         """当前帧整幅灰度图 (用于界面变化检测)。"""
         return np.asarray(self.v.img.convert("L"), dtype=np.int16)
 
+    def _nav_page(self, stage):
+        """只在导航状态变化时记录；每张新图仍完整判定。"""
+        page = self.classify_page() if self.v.img is not None else 'capture_failed'
+        if self._nav_pages.get(stage) != page:
+            self._nav_pages[stage] = page
+            self.log("[nav] %s：%s" % (stage, PAGE_LABELS[page]))
+        return page
+
+    def _nav_input(self, message, key=None):
+        """记录导航意图和最近动作，输入后作废旧帧；结果由后续新图确认。"""
+        self._check_stop()
+        if self.v.img is None:
+            return False
+        position = self.p['xy'][key] if key is not None else None
+        self.log("[nav] " + message)
+        self._last_action = {'point': key or '系统返回', 'position': position,
+                             'purpose': message, 'at': now()}
+        sent = self.dev.back() if key is None else self.dev.tap(*position, jitter=0)
+        self._previous_frame = (self.v.img, self._frame_at)
+        self.v.clear_frame()
+        self._last_region = None
+        if not sent:
+            self._check_stop()
+            self.log("[nav] 操作指令未返回成功，重新截图核对页面")
+        return sent
+
+    def _return_state(self):
+        """返回过程每次取图后的统一分流，None 才允许通用返回动作。"""
+        page = self._nav_page('返回大厅')
+        if page == 'capture_failed':
+            return 'wait'
+        if page == 'signin':
+            self._close_daily_signin()
+            return 'wait'
+        if page in NETWORK_PAGES:
+            self._network_step(recovering=True)
+            self._pause(.2)
+            return 'wait'
+        if page == 'white':
+            self._pause(1.0)
+            return 'wait'
+        if page in ('announce', 'health', 'startup'):
+            self.log("[nav] 转入游戏启动与公告恢复流程")
+            return 'recover'
+        if page == 'lobby':
+            self.log("[nav] 已到达大厅，等待入场动画结束")
+            self._pause(4.0)
+            return True
+        if page == 'shop':
+            self.log("[nav] 已到达秘密商店，交回商品扫描准备")
+            return True
+        return None
+
     def return_to_lobby(self, timeout=90):
         """
         循环尝试返回大厅。返回值:
             True    = 已回到大厅或商店 (调用方循环头会正确处理商店)
-            "recover" = 途中出现公告/健康忠告 → 交还调用方走掉线恢复
+            "recover" = 途中出现启动/公告/健康忠告 → 交还调用方走启动恢复
             False   = 界面静止且动作无效 (真正失败)
         核心原则 (用户定义):
         - 每次动作后**等界面过渡完成**再判定, 加载中绝不判失败
@@ -617,6 +692,8 @@ class BookmarkBot:
         - 失败仅当: 超时, 或连续两轮画面完全静止 (动作无效)
         """
         deadline = time.time() + timeout
+        self._nav_pages.pop('返回大厅', None)
+        self.log("[nav] 开始恢复大厅或秘密商店")
         stuck = 0
         fallback_clicks = 0
         while time.time() < deadline:
@@ -624,67 +701,64 @@ class BookmarkBot:
             if not self.snap():
                 self._pause(0.6)
                 continue
-            if self._close_daily_signin():
+            result = self._return_state()
+            if result == 'wait':
                 continue
-            if self._network_step(recovering=True):
-                self._pause(.2)
-                continue
-            if self.in_lobby():
-                self._pause(4.0)    # 大厅入场动画期间侧栏不可交互 (实测)
-                return True
-            if self.in_shop():
-                return True         # 商店由调用方循环头处理
-            if self._on_announcement() or self._on_health_notice():
-                self.log("[nav] 检测到公告或健康游戏提示, 尝试恢复游戏")
-                return "recover"
+            if result is not None:
+                return result
+            pre = self._frame_gray()
             if self._menu_lit():
-                pre = self._frame_gray()
-                self.tap("菜单按钮", jitter=0)   # 导航关键点: 无抖动
+                self._nav_input("菜单可用，尝试打开右上角菜单", '菜单按钮')
                 self._pause(0.8)
-                self.tap("菜单_回大厅", jitter=0)
-                action = "菜单"
+                if not self.snap():
+                    continue
+                result = self._return_state()
+                if result == 'wait':
+                    continue
+                if result is not None:
+                    return result
+                self._nav_input("尝试通过菜单中的酒馆按钮返回大厅", '菜单_回大厅')
+                action = "菜单返回"
             else:
-                pre = self._frame_gray()
-                self.dev.back()
-                action = "back"
+                self._nav_input("当前没有可用菜单，尝试按系统返回")
+                action = "系统返回"
             # --- 等界面过渡完成: 出现变化后, 再等静止 (加载中不判失败) ---
             t0 = time.time()
             changed = False
+            diverted = False
             while time.time() - t0 < 8:
                 self._check_stop()
                 self._pause(0.6)
                 if not self.snap():
                     continue
-                if self._network_prompt() is not None:
-                    changed = True
+                result = self._return_state()
+                if result == 'wait':
+                    diverted = True
                     break
-                if self.in_lobby() or self.in_shop():
-                    break
+                if result is not None:
+                    return result
                 if self._mad(pre, self._frame_gray()) > 5:
                     changed = True
                     break
-            if self.in_lobby():
-                self._pause(4.0)
-                self.log("[nav] 已回到大厅 (%s)" % action)
-                return True
-            if self.in_shop():
-                return True
+            if diverted or self.v.img is None:
+                continue
             # 界面未变化 → 静止确认 (再等 2s 复测一次)
             if not changed:
                 self._pause(2.0)
                 if not self.snap():
                     continue
-                if self._close_daily_signin():
+                result = self._return_state()
+                if result == 'wait':
                     continue
+                if result is not None:
+                    return result
                 if self._mad(pre, self._frame_gray()) < 3:
-                    # 静止画面的常见原因: 断线连接失败提示 (点任意处一次即断线重走流程)
-                    # 提示出现有延迟 → 兜底点击 3 次, 每次间隔 ~8s 覆盖出现窗口
+                    # 明确状态已优先分流；未知静止窗口保留有限左下角后备。
                     if fallback_clicks < 3:
                         fallback_clicks += 1
                         stuck = 0
-                        self.log("[nav] 画面无变化, 尝试点击左下角关闭弹窗, 重试 %d/3" %
-                                 fallback_clicks)
-                        self.dev.tap(*self.p["xy"]["商店_立即更新"], jitter=0)
+                        self._nav_input("画面仍未变化，尝试点击左下角关闭未知窗口，第 %d/3 次" %
+                                        fallback_clicks, '商店_立即更新')
                         self._pause(4.0)
                         continue
                     stuck += 1
@@ -783,19 +857,20 @@ class BookmarkBot:
 
     def _wait_announcement(self, timeout=60):
         """健康忠告后等待公告界面出现 (掉线时序: 忠告 → 加载 → 公告)。
-        冷启动加载期可能远超 30s; 加载页静止超 5s 自动补点 (左下安全位) 推进画面;
-        超时存证 (anomaly 截图 = 卡住的画面样本)。"""
+        已知启动、忠告、白屏只等待；未知静止页面保留有限期限内的左下补点。
+        超时保存已观测现场。"""
         t0 = time.time()
         last_click = time.time()
         prev = None                       # 首帧后才有灰度图可比
         logged = False
+        self._nav_pages.pop('等待公告', None)
         while time.time() - t0 < timeout:
             self._check_stop()
             if not self.snap():
                 prev = None
                 self._pause(1.0)
                 continue
-            page = self.classify_page()
+            page = self._nav_page('等待公告')
             if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
                 self._network_step(recovering=True)
                 self._pause(.2)
@@ -810,18 +885,17 @@ class BookmarkBot:
             if page in ("shop", "lobby"):
                 # 盲等逃生 (2026-09-19): 画面已走到大厅/商店 (游戏自动续连/用户手点),
                 # 继续等公告只会空转到超时 —— 交还调用方按实际页面处理
-                self.log("[announce] 等待期间画面已到 %s, 提前结束等待" % page)
+                self.log("[announce] 等待期间已到%s，按当前页面继续" % PAGE_LABELS[page])
                 return True
-            if page == "health":
-                prev = self._frame_gray()
+            if page in ('health', 'startup', 'white'):
+                prev = None
                 self._pause(1.0)
                 continue
-            # 加载页/标题页: 画面静止超 5s → 补点推进 (左下安全位, 与 _tap_until_lobby 同源,
+            # 未知标题或推进页面: 画面静止超 5s → 补点 (左下位置与 _tap_until_lobby 同源,
             # 画面中心会误触礼包弹窗 —— 2026-09-14 用户实测)
             cur = self._frame_gray()
             if prev is not None and self._mad(prev, cur) < 2 and time.time() - last_click > 5:
-                self.log("[announce] 加载画面无变化, 尝试点击左下角继续 ...")
-                self.dev.tap(*self.p["xy"]["商店_立即更新"], jitter=0)
+                self._nav_input("等待公告时未知画面无变化，尝试点击左下角继续", '商店_立即更新')
                 last_click = time.time()
             prev = cur
             self._pause(1.0)
@@ -832,46 +906,52 @@ class BookmarkBot:
     def _tap_until_lobby(self, timeout=150):
         """
         掉线/重启恢复流程 (用户实测方案):
-        公告与每日签到优先按返回关闭；加载期每隔 5s 点一次左下角,
-        直到回到大厅。公告再次出现 (又掉线) → 再点 X; 连续点击 20 次无效 → 放弃。
+        公告与每日签到按返回关闭；明确启动和加载状态只等。
+        未知推进页面每隔 5s 点一次左下角，最多 20 次；公告仍在时补点关闭按钮。
         """
         deadline = time.time() + timeout
         clicks = 0
+        self._nav_pages.pop('公告后恢复', None)
         while time.time() < deadline:
             self._check_stop()
             if not self.snap():
                 self._pause(1.0)
                 continue
-            if self._close_daily_signin():
+            page = self._nav_page('公告后恢复')
+            if page == 'signin':
+                self._close_daily_signin()
                 continue
-            if self._network_step(recovering=True):
+            if page in NETWORK_PAGES:
+                self._network_step(recovering=True)
                 self._pause(.2)
                 continue
-            if self.in_lobby():
+            if page in ('health', 'startup', 'white'):
+                self._pause(1.0)
+                continue
+            if page == 'lobby':
                 self.log("[announce] 已回到大厅 (共点击 %d 次)" % clicks)
                 return True
-            if self.in_shop():                      # 极少见: 直接回到商店
+            if page == 'shop':
+                self.log("[announce] 已回到秘密商店")
                 return True
-            if self._on_announcement():
+            if page == 'announce':
                 # 关闭公告: 优先系统返回键 (X 位置随官方版本漂移, back 是系统级稳定手段
                 # —— 2026-09-19 用户实测 back 可关公告; 失败再补点 X 兜底)
-                self.log("[announce] 关闭公告 (返回键)")
-                self.dev.back()
+                self._nav_input("尝试按返回关闭公告")
                 self._pause(2.0)
                 if not self.snap():
                     continue
-                if self._on_announcement():
-                    self.log("[announce] 返回键未生效, 尝试点击公告关闭按钮")
-                    self.dev.tap(*self.p["xy"]["公告_关闭"], jitter=0)
+                if self._nav_page('公告后恢复') == 'announce':
+                    self._nav_input("公告仍在，尝试点击公告关闭按钮", '公告_关闭')
                     self._pause(2.5)
                 continue
-            # 公告关闭后的标题页/连接中/登录页: 每 5s 点一次左下角
+            # 公告关闭后的未知标题或推进页面，每 5s 点一次左下角。
             # (复用商店"立即更新"坐标; 画面中心会误触礼包弹窗 — 2026-09-14 用户实测)
             clicks += 1
             if clicks > 20:
-                self.log("[announce] 点击 %d 次无效, 放弃" % clicks)
+                self.log("[announce] 已尝试点击左下角 20 次，仍未回到大厅，结束本次恢复")
                 return False
-            self.dev.tap(*self.p["xy"]["商店_立即更新"], jitter=0)
+            self._nav_input("尝试点击左下角推进游戏，第 %d/20 次" % clicks, '商店_立即更新')
             self._pause(5.0)
         self.log("[announce] 恢复超时")
         return False
@@ -898,17 +978,18 @@ class BookmarkBot:
 
     def _wait_game_boot(self, timeout=60):
         """冷启动/后台恢复引导 (2026-09-19): 游戏刚拉起时是闪屏→健康忠告→加载→公告→点X→大厅,
-        此时商店判定全是无效动作。等待阶段限时 timeout (加载期自动补点);
+        等待阶段限时 timeout；启动图标和白屏只等待，不执行通用返回。
         一旦公告/忠告出现, 恢复阶段 (_tap_until_lobby) 不再受此限制。"""
         self._notify_game_up()
         t0 = time.time()
         seen_notice = False
+        self._nav_pages.pop('启动引导', None)
         while time.time() - t0 < timeout:
             self._check_stop()
             if not self.snap():
                 self._pause(0.5)
                 continue
-            page = self.classify_page()
+            page = self._nav_page('启动引导')
             if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
                 self._network_step(recovering=True)
                 self._pause(.2)
@@ -938,7 +1019,7 @@ class BookmarkBot:
             return False
         # 恢复阶段: 公告→点X→加载期补点→大厅 (不受等待阶段时限约束)
         if self._tap_until_lobby():
-            self.log("[boot] 已回到大厅")
+            self.log("[boot] 游戏启动引导已完成")
             return True
         return False
 
@@ -980,36 +1061,27 @@ class BookmarkBot:
         self.snap()
 
         deadline = time.time() + self.cfg["soft_recover_deadline"]
+        self._nav_pages.pop('恢复商店', None)
         fail_streak = 0
         while time.time() < deadline:
             self._check_stop()
             if self.v.img is None and not self.snap():
                 self._pause(0.5)
                 continue
-            # 1) 已在商店 → 先上滑归顶 (防止进店前列表停在下半屏,
-            #    导致首次下滑被指纹校验误判为"无效"而反复重试)
-            #    in_shop 需二次确认: 启动画面的白色文字会瞬时误命中判定点
-            if self.in_shop():
-                if self._prepare_shop():
-                    return True
-                continue
-            # 2) 先清扫已知弹窗
-            self.sweep_popups()
-            if self.v.img is None:
-                continue
-            if self.in_shop():
-                if self._prepare_shop():
-                    return True
-                continue
-            # 3) 掉线恢复: 完整时序 = 断线提示 → 健康忠告 → 公告 → 关X → 加载期点击进入
-            #    (2026-09-19 起统一走 classify_page 状态机, 判定优先级与转移约定见其 docstring)
-            page = self.classify_page()
+            # 每次取得新帧先完整分流；启动与加载优先于未知页面清扫。
+            page = self._nav_page('恢复商店')
             if page == "signin":
                 self._close_daily_signin()
                 continue
             if page in ('disconnect', 'network_retry', 'network_wait', 'network_loading'):
                 self._network_step(recovering=True)
                 self._pause(.2)
+                self.snap()
+                continue
+            if page == 'startup':
+                self.log("[boot] 游戏仍在启动，进入启动引导等待")
+                self._wait_game_boot(timeout=60)
+                self.snap()
                 continue
             if page == "announce":
                 # 公告明确捕获后才执行: 点X → 加载期每5s点击 → 大厅
@@ -1024,13 +1096,21 @@ class BookmarkBot:
                 continue
             if page == "white":
                 self._pause(1.0)            # 白色加载页: 等待, 不做任何点击
+                self.snap()
+                continue
+            if page == 'shop':
+                if self._prepare_shop():
+                    return True
                 continue
             # 4) 大厅 → 进商店
             if page == "lobby":
                 if self.enter_shop() and self._prepare_shop():
                     return True
                 continue
-            # 5) 其它界面 (unknown): 循环尝试返回大厅 (菜单亮→菜单; 不亮→back)
+            # 未知页面保留弹窗清扫与通用返回；清扫的新帧先交回完整分类。
+            self.sweep_popups()
+            if self.v.img is None or self._nav_page('恢复商店') != 'unknown':
+                continue
             res = self.return_to_lobby()
             if res is True:
                 continue            # 已回大厅/商店, 下轮循环进商店
