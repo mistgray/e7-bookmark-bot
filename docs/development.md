@@ -4,7 +4,7 @@
 
 当前主线为 Python＋Windows＋MuMu，先供朋友或群友小范围试用，稳定后再公开。后续重点是识图、异常恢复和长时间运行，可穿插少量统计、历史运势和界面体验优化。
 
-近期任务和优先顺序统一见 [短期待办](todo.md)；本页保留维护规范、中长期方向和持续验证事项。
+近期想做的事记在 [短期待办](todo.md)；本页保留维护规范、中长期方向和持续验证事项。
 
 快速刷取主流程、普通模式兼容应急及慢响应处理的维护方向见 [运行恢复与兼容方案](resilience-plan.md)。该文区分已确认目标与待实施策略，当前运行行为仍以 [行为说明](behavior.md) 为准。
 
@@ -63,6 +63,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup.ps1 -Wheelhous
 
 该目录只是本机缓存示例，不随源码分发。2026-11-08 的独立环境通过 PyPI 官方文件及 SHA256 核对后离线安装；普通联网下载当时出现 TLS 中断。不要通过关闭证书校验规避连接问题。
 
+安装后，用 `.\.venv\Scripts\python.exe gui\gui_qt.py` 启动界面，或双击 `console/run_bot.bat` 使用命令行菜单。直接调用示例：
+
+```powershell
+.\.venv\Scripts\python.exe console\run_bot.py --help
+.\.venv\Scripts\python.exe console\run_bot.py --launch --dry-run
+.\.venv\Scripts\python.exe console\run_bot.py --launch --max-refresh 100
+.\.venv\Scripts\python.exe console\run_bot.py --launch --max-refresh 100 --no-fast
+```
+
+帮助命令不连接模拟器；其余示例会连接并可能启动模拟器或游戏。运行中按 Ctrl+C 请求停止。GUI 和命令行共用核心，预检、启动参数及呈现方式分别处理。
+
 ## 四种验证入口
 
 | 验证 | 是否连接真实模拟器 | 用途 |
@@ -112,6 +123,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
 功能版本更新先完成离线回归并提交相关源码、资源、测试和变更记录，再从干净提交构建和自检。验证通过后同步推送到已确认的 GitHub 仓库，并按版本建立标签。日志、历史数据库、个人配置、原始实测资料、构建产物与备份保持排除；GitHub Releases 安装包的对外发布另行安排。远程有新提交时先核对差异，禁止为同步版本覆盖他人提交。
 
+提交说明、版本标签注释、发布说明和仓库简介使用中文；代码标识、路径和版本号保留原样。已有提交与标签保留原记录。
+
 ## 本地目录与归档
 
 | 目录或文件 | 规则 |
@@ -157,5 +170,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 ## 文档维护
 
 使用一份完整说明承载一项规则，其他位置链接引用。Markdown 使用 UTF-8、LF、单一一级标题与连续层级，代码块标明语言。现行说明、历史记录、待核实和设想分别标识；会变的版本、依赖和验证数量以代码、清单、报告为准，引用一次结果时附日期。
+
+README 面向使用者，集中说明适用范围、使用步骤、数据位置和机制入口。短期待办作为备忘录，一项用一两句话记录；完成后移出，结果记入变更记录。实现与验证细节放在对应说明或本地报告中。
 
 本次整理范围、恢复方案及执行结果见 [整理计划与记录](workspace-cleanup-plan.md)。本地原稿和归档索引是可选历史资料，克隆源码后的正常维护不依赖它们。
