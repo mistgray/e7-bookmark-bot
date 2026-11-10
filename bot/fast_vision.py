@@ -18,9 +18,10 @@ BOTTOM_CENTERS = (251, 396, 541, 686)
 # 1280×720 快速模式专用下滑；普通模式与恢复归顶继续使用共享点位。
 BOTTOM_SWIPE = (470, 620, 470, 360, 180)
 ICON_Y = (95, 240, 385, 530)
-SKY_ICON_SEARCH = (800, 7, 980, 57)
-# 1280×720 顶栏金额右对齐；窄字形和抗锯齿允许少量笔画偏移。
+SKY_ICON_SEARCH = (720, 7, 980, 57)
+# 默认顶栏金额右对齐；挂机控件存在时按其位置确定另一组边界。
 SKY_TEXT_RIGHT = (946, 954)
+SKY_AUTO_BATTLE_SEARCH = (918, 7, 980, 57)
 
 
 class FastAssets:
@@ -33,6 +34,8 @@ class FastAssets:
                 setattr(self, name, np.asarray(image.convert("L")).copy())
         with Image.open(directory / "sky_icon.png") as image:
             self.sky_icon = np.asarray(image.convert("RGB")).copy()
+        with Image.open(directory / "sky_auto_battle.png") as image:
+            self.sky_auto_battle = np.asarray(image.convert("L")).copy()
         with np.load(str(directory / "sky_digits.npz"), allow_pickle=False) as archive:
             self.digits = {str(i): archive[str(i)].copy() for i in range(10)}
         for digit, examples in self.digits.items():
@@ -60,11 +63,33 @@ def _icon_edges(rgb):
                          cv2.Sobel(gray, cv2.CV_32F, 0, 1))
 
 
+def _white_ink(rgb):
+    pixels = rgb.astype(np.int16)
+    return ((pixels.min(axis=2) > 200) &
+            (pixels.max(axis=2) - pixels.min(axis=2) < 50)).astype("uint8") * 255
+
+
 class SkyReader:
     def __init__(self, assets):
         self.digits = assets.digits
         self.icon = assets.sky_icon
         self.icon_edges = _icon_edges(self.icon)
+        self.auto_battle = assets.sky_auto_battle
+
+    def _text_bounds(self, image):
+        """通过不随挂机状态改变的时钟指针定位金额右端，保留截断检查。"""
+        left, top = SKY_AUTO_BATTLE_SEARCH[:2]
+        mask = _white_ink(np.asarray(image.crop(SKY_AUTO_BATTLE_SEARCH).convert("RGB")))
+        scores = cv2.matchTemplate(mask, self.auto_battle, cv2.TM_CCOEFF_NORMED)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        if score < .94:
+            return SKY_TEXT_RIGHT, SKY_ICON_SEARCH[2]
+        scores[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = -1
+        if float(scores.max()) > score - .05 or not 18 <= top + y <= 22:
+            return None
+        clock_left = left + x
+        # 金额末端在指针左侧约 45 像素；取框保留空隙，但不纳入外圈箭头。
+        return (clock_left - 49, clock_left - 41), clock_left - 16
 
     @measured("operations", "recognition.wallet")
     def read(self, image):
@@ -84,10 +109,14 @@ class SkyReader:
             return None
         if not 11 <= top + y <= 15:
             return None
+        bounds = self._text_bounds(image)
+        if bounds is None:
+            return None
+        text_right, end = bounds
         start = x + self.icon.shape[1] - 1
-        pixels = rgb[y + 7:y + 35, start:].astype(np.int16)
-        mask = ((pixels.min(axis=2) > 200) &
-                (pixels.max(axis=2) - pixels.min(axis=2) < 50)).astype("uint8") * 255
+        if start >= end - left:
+            return None
+        mask = _white_ink(rgb[y + 7:y + 35, start:end - left])
         _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
         parts, punctuation = [], []
         for ident, (x, y, width, height, area) in enumerate(stats[1:], 1):
@@ -106,7 +135,7 @@ class SkyReader:
             return None
         parts.sort(key=lambda item: item[0])
         if (not 2 <= parts[0][0] - 1 <= 9
-                or not SKY_TEXT_RIGHT[0] <= left + start + parts[-1][0] + parts[-1][2] <= SKY_TEXT_RIGHT[1]
+                or not text_right[0] <= left + start + parts[-1][0] + parts[-1][2] <= text_right[1]
                 or max(p[1] for p in parts) - min(p[1] for p in parts) > 1
                 or max(p[3] for p in parts) - min(p[3] for p in parts) > 1):
             return None
