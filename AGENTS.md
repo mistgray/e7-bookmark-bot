@@ -4,6 +4,7 @@
 
 - [README](README.md)：使用方式与平台范围。
 - [开发维护说明](docs/development.md)：模块、环境、验证、构建和目录规则。
+- [短期待办](docs/todo.md)：近期任务与优先顺序。
 - [行为与统计口径](docs/behavior.md)：当前已核对的功能行为。
 - [变更记录](CHANGELOG.md)：历史变化，不能直接当作当前实现说明。
 
