@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 
 from . import paths
+from .timing import measured
 
 TOP_REGIONS = ((540, 80, 670, 220), (540, 225, 670, 365),
                (540, 370, 670, 510), (540, 515, 670, 655))
@@ -42,6 +43,7 @@ def load_assets():
     return FastAssets(paths.templates_dir() / "fast")
 
 
+@measured("operations", "recognition.correlation")
 def ncc(search, template):
     if float(np.std(search)) < 2 or float(np.std(template)) < 2:
         return 0.0
@@ -60,6 +62,7 @@ class SkyReader:
         self.icon = assets.sky_icon
         self.icon_edges = _icon_edges(self.icon)
 
+    @measured("operations", "recognition.wallet")
     def read(self, image):
         if image.size != (1280, 720):
             return None
@@ -173,6 +176,7 @@ class ViewportGate:
                               and abs(pos[1] - expected[1]) <= 1 and (loaded or sold)))
         return ready
 
+    @measured("operations", "recognition.rows")
     def update(self, image, clear, now):
         eligible = clear and all(self.features(image))
         if not eligible:
@@ -197,6 +201,7 @@ class TopGate:
         self.previous_at = None
         self.since = None
 
+    @measured("operations", "recognition.rows")
     def ready(self, image, old, clear, debit_seen, now):
         if not clear:
             self.reset()

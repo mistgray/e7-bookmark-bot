@@ -35,6 +35,7 @@ from . import paths
 from .records import APP_VERSION, now, save_incident
 from .fast_shop import FastShop, FastFlowError
 from .purchase import PurchaseEvidence
+from .timing import RunTiming, measured, stage as timing_stage
 
 
 class BotStopped(BaseException):
@@ -140,6 +141,7 @@ class BookmarkBot:
         self._fast_blocked = False
         self._fast_failures = 0
         self._fast_resumed_at = None
+        self.timings = RunTiming()
 
     def _start_fast_mode(self, recovering=False):
         if (not self.cfg.get("fast_mode") or self._fast_blocked
@@ -150,6 +152,7 @@ class BookmarkBot:
             fast = FastShop(self)
             if fast.activate(reconnect=recovering):
                 self._fast = fast
+                self.timings.set_mode("fast")
                 if recovering:
                     self._fast_resumed_at = self.stats.refreshes
                     self.log("[ok] 商店与天空石数量已核对，快速刷取已重新开启")
@@ -166,6 +169,8 @@ class BookmarkBot:
         self._fast_resume_pending = False
         return False
 
+    @measured("stages", "recovery", when=lambda self: self._fast_resume_pending
+              and not self._fast_blocked and self._pending_refresh is None, flatten=True)
     def _resume_fast_mode(self):
         if not self._fast_resume_pending or self._fast_blocked or self._pending_refresh is not None:
             return
@@ -198,6 +203,8 @@ class BookmarkBot:
             if fast.pending is not None:
                 self._pending_refresh = fast
         self._fast = None
+        self.timings.set_mode("ordinary")
+        self.timings.event("fast_fallbacks")
         # 失去快速到位判断后，当前帧可能还在下半屏或动画中。
         # 让 run() 先恢复并归顶，不能直接把它当作顶屏开始普通扫描。
         if self.v.img is not None:
@@ -211,6 +218,7 @@ class BookmarkBot:
         if self._pending_refresh is not None:
             self.log("[refresh] 上一次刷新结果尚未确认，恢复游戏后将核对天空石数量")
 
+    @measured("stages", "recovery", when=lambda self, *a, **kw: self._pending_refresh is not None, flatten=True)
     def _confirm_recovered_refresh(self, timeout=8):
         """回到商店后核实中断前的刷新，再恢复购买或发出新的刷新。"""
         tracker = self._pending_refresh
@@ -265,6 +273,7 @@ class BookmarkBot:
 
     # ================================================================ 工具
 
+    @measured("operations", "capture")
     def snap(self, name=None):
         if self.v.img is not None:
             self._previous_frame = (self.v.img, self._frame_at)
@@ -273,9 +282,12 @@ class BookmarkBot:
         self._last_region = None
         img = self.dev.screenshot()
         if img is None:
+            self.timings.event("capture_failures")
             self._check_stop()
             self.log("[!] 截图失败, 已作废旧画面")
             return False
+        self.timings.event("capture_native" if getattr(self.dev, "fast_capture_active", False)
+                           else "capture_adb")
         self.v.set_frame(img)
         self._frame_at = now()
         x1r, y1r, x2r, y2r = self.p["region"]["商店_找色搜索区"]
@@ -319,6 +331,7 @@ class BookmarkBot:
             self.log("[!] 异常记录保存失败: %s" % error)
         self._persist_stats()
 
+    @measured("operations", "recording")
     def _persist_stats(self, purchase=None):
         session = getattr(self, "session", None)
         if session:
@@ -342,6 +355,7 @@ class BookmarkBot:
 
     # ================================================================ 界面判定
 
+    @measured("operations", "recognition.page")
     def _is_white_frame(self, img=None):
         """白屏判据: >55% 像素近白 (>200)。命中: 健康忠告页 / 白色加载页 / 白色闪屏。
         商店页大量深色背景, 远达不到该比例。"""
@@ -385,6 +399,7 @@ class BookmarkBot:
             return "white"
         return "unknown"
 
+    @measured("operations", "recognition.page")
     def in_shop(self):
         """商店判定 = 双判定点(tab+立即更新同时命中) 或 商店专属弹窗可见。
         - 弹窗会压暗背景遮蔽判定点 → 弹窗出现时靠弹窗 cmp 判定 (它们只在商店出现)
@@ -744,6 +759,7 @@ class BookmarkBot:
         self.log("[announce] 恢复超时")
         return False
 
+    @measured("stages", "recovery", flatten=True)
     def _restart_game(self):
         """最后兜底: 强制重启游戏。冷启动要 2~3 分钟, 且必然经过 健康忠告→公告→标题屏,
         必须走引导流程 (2026-09-19: 原实现直等菜单按钮可见, 会被公告页卡死 240s)。"""
@@ -817,6 +833,7 @@ class BookmarkBot:
         self.scroll_up()
         return self.snap() and self.shop_ready()
 
+    @measured("stages", "recovery", flatten=True)
     def ensure_ready(self):
         """确保游戏在跑、且停在秘密商店。所有异常最终都收敛到这里。
         两级恢复: 常规恢复 (限时) → 重启游戏兜底。"""
@@ -913,6 +930,7 @@ class BookmarkBot:
 
     # ================================================================ 核心动作
 
+    @measured("operations", "recognition.button")
     def _locate_button(self, icon_y):
         """
         在图标 y 附近搜索绿色购买按钮带的实际位置。
@@ -1038,12 +1056,14 @@ class BookmarkBot:
                 continue
 
             self.log("★ %s %s → 按钮%s" % (name, self._row_label(pos[1]), btn))
-            if self._buy(name, pos, btn, region):
-                bought = True
-                # 计数在 _buy 内完成 (曾在此处重复 +1, 导致一次购买计 2 组)
-                rand_sleep(0.2, 0.4)
+            with timing_stage("purchase"):
+                if self._buy(name, pos, btn, region):
+                    bought = True
+                    # 计数在 _buy 内完成 (曾在此处重复 +1, 导致一次购买计 2 组)
+                    rand_sleep(0.2, 0.4)
         return bought
 
+    @measured("stages", "reference")
     def _ref_validate(self, pos):
         """友情点数参照验证: 点击购买 → 弹窗出现 → 点取消 → 计数并报排位。
         全程不花金币, 用高频出现的友情点数验证整条识别-点击-弹窗链路。"""
@@ -1069,6 +1089,7 @@ class BookmarkBot:
                  (row, self.stats.ref_count))
         rand_sleep(0.3, 0.6)
 
+    @measured("stages", "purchase")
     def _buy(self, name, icon_pos, button_pos, region):
         """只付款一次；新截图确认原商品行售罄后统一记账。"""
         if self._pending_purchase is not None:
@@ -1137,6 +1158,7 @@ class BookmarkBot:
     def _unit_price(self, name):
         return {"mul_誓约书签": 184000, "mul_神秘奖牌": 280000}.get(name, 0)
 
+    @measured("stages", "refresh")
     def refresh(self):
         if getattr(self, "_pending_purchase", None) is not None:
             raise PurchaseUnconfirmed("购买结果尚未确认，不能继续刷新")
@@ -1247,6 +1269,7 @@ class BookmarkBot:
 
     # ================================================================ 滚动
 
+    @measured("stages", "scroll")
     def scroll_down(self):
         """
         下滑看第 5/6 个道具。返回 False 表示已不在商店页 (调用方应走恢复)。
@@ -1285,6 +1308,7 @@ class BookmarkBot:
                     return False
         return True
 
+    @measured("stages", "scroll")
     def scroll_up(self):
         """上滑归顶。已在顶部时是无害空滑, 用于刷新后保证从第一排开始扫。"""
         sx, sy = self.p["xy"]["商店_下滑起点"]
@@ -1329,19 +1353,36 @@ class BookmarkBot:
     # ================================================================ 主循环
 
     def run(self):
+        try:
+            with self.timings.active():
+                return self._run()
+        finally:
+            destination = (self.session.log_path.with_suffix(".performance.json") if self.session else
+                           self._save_dir / "performance.json")
+            try:
+                self.timings.write(destination, app_version=APP_VERSION,
+                    run_id=self.session.id if self.session else None, status=self.end_status,
+                    reason=self.end_reason, stats=self.stats.as_dict(),
+                    ref_enabled=bool(self.cfg.get("ref_enabled")))
+                self.log(self.timings.summary())
+            except Exception as error:
+                self.log("[!] 耗时统计保存失败: %s" % error)
+
+    def _run(self):
         self.log("=" * 60)
         self.log("刷书签启动  目标 %d 次  (Ctrl+C 或停止按钮随时中断)" %
                  self.cfg["max_refresh"])
         self.log("=" * 60)
 
         try:
-            self._check_stop()
-            if not self.ensure_ready():
-                self.log("[X] 无法进入秘密商店, 退出")
-                self.end_reason = "无法进入秘密商店"
-                return self.stats
-
-            self._start_fast_mode()
+            with timing_stage("startup", flatten=True):
+                self._check_stop()
+                if not self.ensure_ready():
+                    self.log("[X] 无法进入秘密商店, 退出")
+                    self.end_reason = "无法进入秘密商店"
+                    return self.stats
+                self._start_fast_mode()
+            self.timings.begin_round(self.stats, initial=True)
 
             scan_retries = 0
             while True:
@@ -1365,14 +1406,16 @@ class BookmarkBot:
                         stage = "快速扫描"
                         self._fast.scan_stock()
                     else:
-                        self.scan_and_buy()
+                        with timing_stage("scan_upper"):
+                            self.scan_and_buy()
                         # 下滑失败或异常时，先恢复位置，不继续按下半屏扫描。
                         stage, incident = "下滑", "scroll_error"
                         if not self.scroll_down():
                             raise ScanIncomplete("下滑后无法确认商店页面")
                         self._scroll_offset = 2 * 145
                         stage, incident = "下半屏扫描", "scan_error2"
-                        self.scan_and_buy()
+                        with timing_stage("scan_lower"):
+                            self.scan_and_buy()
                     if not self.shop_ready():
                         raise ScanIncomplete("扫描结束时商店页面未就绪")
                 except PurchaseUnconfirmed:
@@ -1398,6 +1441,7 @@ class BookmarkBot:
                 finally:
                     self._scroll_offset = 0
                 scan_retries = 0
+                self.timings.end_round(self.stats, scanned=True)
                 # 重新开启后，必须完成新的一刷及其全部商品扫描，才重置连续失败数。
                 if (self._fast is not None and self._fast_resumed_at is not None
                         and self.stats.refreshes > self._fast_resumed_at):
@@ -1428,7 +1472,9 @@ class BookmarkBot:
 
                 # --- 刷新: 失败静默重试 (下轮循环重新扫描+刷新);
                 #     连续 3 次未生效才走恢复; 离店由上方自检处理 ---
+                self.timings.begin_round(self.stats)
                 if not self.refresh():
+                    self.timings.event("refresh_failures")
                     self._refresh_fails += 1
                     if self._refresh_fails >= 3:
                         self.log("[refresh] 连续 %d 次未生效, 尝试恢复 ..." %
@@ -1458,6 +1504,7 @@ class BookmarkBot:
             self.log("[stop] 用户停止")
         finally:
             try:
+                self.timings.end_round(self.stats)
                 self._observe_purchase()
                 if self._pending_purchase is not None:
                     if not self.end_reason:

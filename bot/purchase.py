@@ -3,9 +3,11 @@ import cv2
 import numpy as np
 
 from .fast_vision import load_assets, ncc
+from .timing import measured
 
 
 class PurchaseEvidence:
+    @measured("operations", "recognition.purchase")
     def __init__(self, image, button):
         self.center = int(button[1])
         if image is None or image.size != (1280, 720) or not 85 <= self.center <= 710:
@@ -24,6 +26,7 @@ class PurchaseEvidence:
         self.since = None
         self.samples = 0
 
+    @measured("operations", "recognition.purchase")
     def observe(self, image, now):
         if image is None:
             self.last_frame = None

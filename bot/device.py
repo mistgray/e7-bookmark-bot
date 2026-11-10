@@ -24,6 +24,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .timing import measured
 
 ADB_SERVER_PORT = "5039"
 
@@ -145,6 +146,7 @@ class Device:
         _, output = self._adb_result(args, timeout)
         return output if binary else output.decode("utf-8", "replace")
 
+    @measured("operations", "connection")
     def connect(self):
         """建立 adb 连接。返回 True/False。"""
         self._adb(["start-server"], timeout=30)
@@ -154,6 +156,7 @@ class Device:
         ok = self.serial in out and "device" in out.split(self.serial)[1][:20]
         return ok
 
+    @measured("operations", "connection")
     def heal(self):
         """最多三轮重建 ADB 连接；等待期间响应停止。"""
         if self._stop_requested():
@@ -351,6 +354,7 @@ class Device:
         rgb = px[:, :, :3].copy()          # RGBA 字节序即 R,G,B,A (已与 PNG 实测比对校准)
         return Image.fromarray(rgb, "RGB")
 
+    @measured("operations", "input")
     def tap(self, x, y, jitter=None):
         """点击 (带随机抖动)。"""
         if self._stop_requested() or not self._ensure() or self._stop_requested():
@@ -362,6 +366,7 @@ class Device:
                                       "input tap %d %d" % (x + dx, y + dy)], timeout=30)
         return success
 
+    @measured("operations", "input")
     def swipe(self, x1, y1, x2, y2, ms=350):
         if not self._ensure():
             return False
@@ -369,6 +374,7 @@ class Device:
                    "input swipe %d %d %d %d %d" % (x1, y1, x2, y2, ms)], timeout=30)
         return True
 
+    @measured("operations", "input")
     def back(self):
         if not self._ensure():
             return False

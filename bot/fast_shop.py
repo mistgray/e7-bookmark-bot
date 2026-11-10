@@ -5,6 +5,7 @@ import numpy as np
 
 from .fast_vision import (load_assets, SkyReader, TopGate, ViewportGate, ncc,
                           TOP_REGIONS, BOTTOM_REGIONS, TOP_CENTERS, BOTTOM_CENTERS)
+from .timing import measured, stage
 
 BUY_POPUP = "cmp_国服神秘商店购买1"
 REFRESH_POPUP = "cmp_国服神秘商店购买确认"
@@ -75,6 +76,7 @@ class FastShop:
             raise FastFlowError("快速截图已切换为普通截图")
         return self.bot.v.img
 
+    @measured("stages", "refresh", when=lambda self, *a, **kw: self.pending is not None)
     def confirm_pending(self, timeout=8):
         self.observe_refresh()
         deadline = time.monotonic() + timeout
@@ -104,24 +106,26 @@ class FastShop:
                    for top, lower in zip(TOP_CENTERS[2:], BOTTOM_CENTERS[:2]))
 
     def scan_stock(self):
-        self.bot._scroll_offset = 0
-        image = self.snap()
-        self.old_top = image.copy()
-        self.old_bottom = None
-        self.purchased.clear()
-        self.expected_targets.clear()
-        self.top_extra = False
-        for slot in (1, 2):
-            self.buy_slot(slot, upper=True)
-        if self.top_extra:
-            for slot in (3, 4):
+        with stage("scan_upper"):
+            self.bot._scroll_offset = 0
+            image = self.snap()
+            self.old_top = image.copy()
+            self.old_bottom = None
+            self.purchased.clear()
+            self.expected_targets.clear()
+            self.top_extra = False
+            for slot in (1, 2):
                 self.buy_slot(slot, upper=True)
+            if self.top_extra:
+                for slot in (3, 4):
+                    self.buy_slot(slot, upper=True)
         self.scroll_bottom()
         self.confirm_pending()
-        self.bot._scroll_offset = 290
-        for slot in (3, 4, 5, 6):
-            self.buy_slot(slot, upper=False)
-        self.old_bottom = self.bot.v.img.copy()
+        with stage("scan_lower"):
+            self.bot._scroll_offset = 290
+            for slot in (3, 4, 5, 6):
+                self.buy_slot(slot, upper=False)
+            self.old_bottom = self.bot.v.img.copy()
 
     def _hit(self, region, center, expected=None):
         for name, pos in self.bot.iter_targets(region):
@@ -162,42 +166,43 @@ class FastShop:
         one = ncc(badge, self.assets.count_one)
         if zero > .95 and zero - one > .15:
             return
-        self.bot._pause(1)
-        gate = self.upper_gate if upper else self.lower_gate
-        gate.reset()
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            image = self.snap()
-            if gate.update(image, self.bot.shop_ready(), time.monotonic()):
-                hit = self._hit(region, center, name)
-                if hit is not None:
-                    self.confirm_pending()
-                    # confirm_pending 可能取了新图，点击坐标须来自它的当前画面。
+        with stage("purchase"):
+            self.bot._pause(1)
+            gate = self.upper_gate if upper else self.lower_gate
+            gate.reset()
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                image = self.snap()
+                if gate.update(image, self.bot.shop_ready(), time.monotonic()):
                     hit = self._hit(region, center, name)
                     if hit is not None:
-                        break
-            self.bot._pause(.04)
-        else:
-            raise FastFlowError("等待后未确认目标和同排按钮")
-        name, pos, button = hit
-        # 在弹窗压暗背景之前搜索同屏其他目标；第三、四件随后逐行重定位。
-        for visible_index, (visible, visible_center) in enumerate(zip(regions, centers)):
-            found = self._hit(visible, visible_center)
-            if found is not None:
-                physical_slot = visible_index + (1 if upper else 3)
-                self.expected_targets[physical_slot] = found[0]
-        if upper:
-            self.top_extra = True
-        self.purchase_context = {"name": name, "region": region, "center": center}
-        try:
-            self.bot.log("★ %s %s → 按钮%s" % (name, self.bot._row_label(pos[1]), button))
-            if not self.bot._buy(name, pos, button, region):
-                raise FastFlowError("购买未完成")
-        finally:
-            self.purchase_context = None
-        # 共享 _buy 已用新截图确认原商品行售罄，并且只记账一次。
-        self.purchased.add(slot)
-        self.bot._pause(.25)
+                        self.confirm_pending()
+                        # confirm_pending 可能取了新图，点击坐标须来自它的当前画面。
+                        hit = self._hit(region, center, name)
+                        if hit is not None:
+                            break
+                self.bot._pause(.04)
+            else:
+                raise FastFlowError("等待后未确认目标和同排按钮")
+            name, pos, button = hit
+            # 在弹窗压暗背景之前搜索同屏其他目标；第三、四件随后逐行重定位。
+            for visible_index, (visible, visible_center) in enumerate(zip(regions, centers)):
+                found = self._hit(visible, visible_center)
+                if found is not None:
+                    physical_slot = visible_index + (1 if upper else 3)
+                    self.expected_targets[physical_slot] = found[0]
+            if upper:
+                self.top_extra = True
+            self.purchase_context = {"name": name, "region": region, "center": center}
+            try:
+                self.bot.log("★ %s %s → 按钮%s" % (name, self.bot._row_label(pos[1]), button))
+                if not self.bot._buy(name, pos, button, region):
+                    raise FastFlowError("购买未完成")
+            finally:
+                self.purchase_context = None
+            # 共享 _buy 已用新截图确认原商品行售罄，并且只记账一次。
+            self.purchased.add(slot)
+            self.bot._pause(.25)
 
     def _reference(self, region):
         if self.bot.cfg.get("ref_enabled"):
@@ -226,6 +231,7 @@ class FastShop:
             self.bot._pause(.05)
         return False
 
+    @measured("stages", "scroll")
     def scroll_bottom(self):
         sx, sy = self.bot.p["xy"]["商店_下滑起点"]
         ex, ey = self.bot.p["xy"]["商店_下滑终点"]

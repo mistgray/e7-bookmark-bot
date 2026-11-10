@@ -12,6 +12,7 @@ vision.py —— 感知层: 多点比色 / 多点找色 / 区域搜索
 
 import re
 from pathlib import Path
+from .timing import measured
 
 # 解析 point_2026.lua
 RE_MUL = re.compile(r'^\s*(mul_[^\s=]+)\s*=\s*\{\s*"([0-9A-Fa-f]{6})"\s*,\s*"([^"]*)"\s*\}')
@@ -137,6 +138,7 @@ class Vision:
 
     # -------------------------------------------------- 多点比色 cmp_
 
+    @measured("operations", "recognition.anchors")
     def cmp(self, name, tol=None):
         """多点比色。全部点在容差内返回第一个点的坐标, 否则 None。"""
         plist = self.p["cmp"].get(name)
@@ -161,6 +163,7 @@ class Vision:
 
     # -------------------------------------------------- 多点找色 mul_
 
+    @measured("operations", "recognition.color")
     def find(self, name, region=None, tol=None):
         """
         多点找色。返回 (x, y) 或 None。
@@ -208,6 +211,7 @@ class Vision:
                 return (n, pos)
         return None
 
+    @measured("operations", "recognition.color")
     def find_all(self, name, region=None, tol=None, gap=40):
         """
         找出区域内该目标物的**所有**实例。
@@ -254,6 +258,7 @@ class Vision:
                     "disconnect": 0.75}
     _tpl_cache = {}
 
+    @measured("operations", "recognition.template")
     def find_template(self, name, region=None, thresh=None, exclude=(), exclude_gap=45):
         """
         cv2 灰度模板匹配 (TM_CCOEFF_NORMED)，用于补充颜色失配。

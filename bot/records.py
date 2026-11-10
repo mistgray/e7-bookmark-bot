@@ -15,7 +15,7 @@ from pathlib import Path
 from . import paths
 from .luck import luck, luck_single
 
-APP_VERSION = "v3.13.5"
+APP_VERSION = "v3.13.6"
 LUCK_VERSION = "sample-adjusted-binomial-v1"
 
 
@@ -131,7 +131,8 @@ class DataStore:
                     continue
                 if directory == "legacy" and file.suffix.lower() not in (".png", ".log", ".txt"):
                     continue
-                if any(part in active for part in file.relative_to(self.root).parts) or file.stem in active:
+                if (any(part in active for part in file.relative_to(self.root).parts)
+                        or file.name.partition(".")[0] in active):
                     continue
                 if file.name.startswith("application_"):
                     try:
