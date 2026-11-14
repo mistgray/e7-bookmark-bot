@@ -54,19 +54,29 @@ class IncidentGroup:
         self.last_episode = None
         self.recovered = 0
         self.tags = Counter()
+        self.reasons = Counter()
+        self._reason_episodes = {}
         self.dirty = True
 
     def add(self, snapshot, episode):
         self.latest = snapshot
         self.tags[snapshot.data['tag']] += 1
+        reason = snapshot.data['context'].get('error_reason') or family_for(snapshot.data['tag'])
+        if self._reason_episodes.get(reason) != episode:
+            self.reasons[reason] += 1
+            self._reason_episodes[reason] = episode
         self.dirty = True
         if self.last_episode != episode:
             self.occurrences += 1
             self.last_episode = episode
 
     def summary(self):
-        return dict(occurrences=self.occurrences, recovered=self.recovered,
+        return dict(occurrences=self.occurrences, recovered=self.recovered, reasons=dict(self.reasons),
                     tags=dict(self.tags), first=self.first.data, latest=self.latest.data)
+
+    @property
+    def repeated(self):
+        return max(self.reasons.values(), default=0) >= 3
 
 
 class Diagnostics:
@@ -101,7 +111,7 @@ class Diagnostics:
         group = self.groups.setdefault(family, IncidentGroup(snapshot))
         group.add(snapshot, self.episode)
         self.active.add(family)
-        if group.occurrences >= 3:
+        if group.repeated:
             self._emit(family, group)
 
     def recovered(self):
@@ -115,12 +125,12 @@ class Diagnostics:
             group.recovered += 1
             group.dirty = True
         for group in groups:
-            if group.occurrences >= 3:
+            if group.repeated:
                 self._emit(family_for(group.latest.data['tag']), group)
 
     def finish(self, status, reason, snapshot):
         outcome = dict(status=status, reason=reason)
-        pending = [group for group in self.groups.values() if group.occurrences >= 3]
+        pending = [group for group in self.groups.values() if group.repeated]
         if self.terminal is not None:
             pending.append(self.terminal)
         if self.outcome == outcome and not any(group.dirty for group in pending):
@@ -131,7 +141,7 @@ class Diagnostics:
         elif self.terminal is not None:
             self._emit('terminal', self.terminal, terminal=True)
         for family, group in self.groups.items():
-            if group.occurrences >= 3:
+            if group.repeated:
                 self._emit(family, group)
 
     def _emit(self, family, group, terminal=False):
@@ -139,6 +149,7 @@ class Diagnostics:
         context = dict(group.latest.data['context'],
             severity='terminal' if terminal else 'repeated', family=family,
             occurrences=group.occurrences, recovered=group.recovered,
+            reasons=dict(group.reasons),
             tags=dict(group.tags), first=group.first.data, latest=group.latest.data,
             outcome=self.outcome,
             latest_screenshot_unavailable=not group.latest.frames)

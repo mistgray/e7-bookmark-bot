@@ -22,6 +22,7 @@ bot.py —— 「刷书签」主循环 (状态机)
 
 import json
 import random
+import sys
 import threading
 import time
 import traceback
@@ -446,6 +447,8 @@ class BookmarkBot:
         trace = traceback.format_exc()
         if not trace.startswith('NoneType: None'):
             context['traceback'] = trace
+            error = sys.exc_info()[1]
+            context['error_reason'] = str(getattr(error, 'reason', None) or error)
         if self.session:
             context['recent_logs'] = list(self.session.recent)
         tracker = self._pending_refresh or self._fast

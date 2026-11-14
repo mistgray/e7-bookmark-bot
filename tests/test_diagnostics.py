@@ -334,6 +334,25 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIsNone(reference())
         self.assertIsNone(diagnostics.writer('terminal', {}, [], {}, True))
 
+    def test_different_scan_causes_do_not_combine_into_a_repeated_error(self):
+        def fail(reason):
+            try:
+                raise FastFlowError(reason, reason=reason)
+            except FastFlowError:
+                self.bot.save_anomaly('scan_error')
+            self.bot._diagnostic_recovered()
+        fail('scroll_position')
+        fail('scroll_position')
+        fail('shop_unavailable')
+        self.assertFalse(self.reports())
+        fail('shop_unavailable')
+        self.assertFalse(self.reports())
+        fail('scroll_position')
+        self.bot.finish_diagnostics('completed', '')
+        report = self.reports()['scan'][1]
+        self.assertEqual(report['occurrences'], 5)
+        self.assertEqual(report['reasons'], {'scroll_position':3, 'shop_unavailable':2})
+
 
 if __name__ == '__main__':
     unittest.main()

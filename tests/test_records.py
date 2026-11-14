@@ -40,12 +40,13 @@ class RecordTests(unittest.TestCase):
         file.unlink()
 
     def test_entry_locations_do_not_change_shared_root(self):
-        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.root)}, clear=True):
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.root / 'appdata')}, clear=True), \
+             patch.object(paths, 'app_root', return_value=self.root / 'assistant'):
             with patch.object(paths, "FROZEN", False):
                 source = paths.data_root()
             with patch.object(paths, "FROZEN", True):
                 self.assertEqual(source, paths.data_root())
-            self.assertEqual(source, self.root / "E7Helper")
+            self.assertEqual(source, self.root / 'assistant/data')
 
     def test_snapshot_is_durable_and_purchase_is_idempotent(self):
         session = self.store.start_run("real", 100, "gui")

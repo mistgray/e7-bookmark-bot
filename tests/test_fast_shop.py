@@ -138,11 +138,22 @@ class FastFlowTests(unittest.TestCase):
 
     def test_shorter_fast_scroll_does_not_accept_a_view_still_at_top(self):
         self.dev.swipe=Mock(return_value=True)
-        with self.assertRaisesRegex(FastFlowError,'下半屏四行尚未到位'):
+        with self.assertRaisesRegex(FastFlowError,'下滑后商品列表位置仍未到位') as caught:
             self.fast.scroll_bottom()
+        self.assertEqual(caught.exception.reason, 'scroll_position')
         self.dev.swipe.assert_called_once_with(470,620,470,360,ms=180)
         self.assertGreaterEqual(self.clock,4)
         self.assertEqual(self.bot.stats.refreshes,0)
+
+    def test_leaving_shop_during_scroll_has_a_different_reason_without_more_inputs(self):
+        self.dev.swipe = Mock(return_value=True)
+        self.bot.shop_ready.return_value = False
+        with self.assertRaisesRegex(FastFlowError, '商店画面不可扫描') as caught:
+            self.fast.scroll_bottom()
+        self.assertEqual(caught.exception.reason, 'shop_unavailable')
+        self.dev.swipe.assert_called_once_with(470, 620, 470, 360, ms=180)
+        self.dev.tap.assert_not_called()
+        self.assertGreaterEqual(self.clock, 4)
 
     def test_free_refresh_does_not_use_previously_unloaded_lower_rows_as_change(self):
         self.fast.old_top=self.top.copy()

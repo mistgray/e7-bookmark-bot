@@ -1,5 +1,7 @@
 """运行偏好：启动模式、保存与重新引导；不启动设备或刷取。"""
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -63,6 +65,19 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
         finally:
             dialog.close()
+
+    def test_log_path_opens_the_displayed_directory(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(gui.paths, 'data_root', return_value=Path(directory) / '日志 & data'), \
+             patch.object(gui.QtGui.QDesktopServices, 'openUrl', return_value=True) as opened:
+            dialog = gui.SettingsDialog(None, {})
+            try:
+                self.assertIn('日志 &amp; data', dialog.log_path.text())
+                dialog.log_path.linkActivated.emit('logs')
+                self.assertEqual(Path(opened.call_args.args[0].toLocalFile()), dialog.log_directory)
+                self.assertTrue(dialog.log_directory.is_dir())
+            finally:
+                dialog.close()
 
     def test_saved_settings_preserve_other_config_and_apply_next_launch(self):
         class SavedSettings:

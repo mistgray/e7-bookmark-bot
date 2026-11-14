@@ -1137,11 +1137,16 @@ class SettingsDialog(QtWidgets.QDialog):
         s3 = QtWidgets.QLabel("日志与数据")
         s3.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s3)
-        data_path = QtWidgets.QLabel(str(paths.data_root()))
-        data_path.setWordWrap(True)
-        data_path.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        data_path.setStyleSheet("font-size:11px; color:#9AA0AC;")
-        lay.addWidget(data_path)
+        store = getattr(parent, '_store', None)
+        self.log_directory = (store.root if store is not None else paths.data_root()) / 'logs'
+        self.log_path = QtWidgets.QLabel('<a href="logs" style="color:#159BDD;">%s</a>' %
+                                        html.escape(str(self.log_directory)))
+        self.log_path.setWordWrap(True)
+        self.log_path.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse |
+            QtCore.Qt.LinksAccessibleByMouse | QtCore.Qt.LinksAccessibleByKeyboard)
+        self.log_path.setStyleSheet("font-size:12px; color:#159BDD;")
+        self.log_path.linkActivated.connect(self._open_logs)
+        lay.addWidget(self.log_path)
         cleanup_row = QtWidgets.QHBoxLayout()
         cleanup_row.addStretch(1)
         self.btn_clear_logs = FeedbackButton("清理旧日志和截图")
@@ -1196,6 +1201,15 @@ class SettingsDialog(QtWidgets.QDialog):
                 self.ent_mumu.setText(d)
                 return
         self.lbl_state.setText("未在常见位置找到, 请手动浏览选择")
+
+    def _open_logs(self):
+        try:
+            self.log_directory.mkdir(parents=True, exist_ok=True)
+            opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.log_directory)))
+        except OSError:
+            opened = False
+        if not opened:
+            QtWidgets.QMessageBox.warning(self, "打开日志文件夹", "无法打开日志文件夹，请手动访问上方路径。")
 
     def _save(self):
         self.mumu_dir_result = self.ent_mumu.text().strip()
@@ -1982,8 +1996,14 @@ class App(QtWidgets.QMainWindow):
                 scrollbar.setValue(position)
 
     def _open_logs(self):
-        import subprocess
-        subprocess.Popen(["explorer", str(paths.data_dir())])
+        directory = (self._store.root if self._store is not None else paths.data_root()) / 'logs'
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            opened = QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(directory)))
+        except OSError:
+            opened = False
+        if not opened:
+            QtWidgets.QMessageBox.warning(self, "打开日志文件夹", "无法打开日志文件夹，请在设置中查看完整路径。")
 
     def _open_history(self):
         if self._store is None:

@@ -38,6 +38,7 @@ PC 方案本身具有便利性与差异化空间。Android/APK 没有确定开�
 | `gui/icons/`、`gui/onboard/`、`gui/icon.ico` | 当前界面资源 |
 | `tests/` | 离线回归；必要样本位于 `tests/fixtures/` |
 | `tools/` | 维护入口、环境探测与点位校准工具 |
+| `data/` | 源码运行时的本地数据，不加入 Git；打包程序使用其自身目录下的 `data/` |
 
 旧 CustomTkinter 文件已退出现行源码。v2.x 是评估后放弃的内部原型，未正式投入使用；v3.0 起转为 PySide6。历史编号不重新编排。
 
@@ -121,7 +122,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
 每次使用独立目录。构建不自动覆盖 `release/`；测试失败或自检不符时不会标记成功。分发完整目录，不能只复制 exe。
 
-`release/E7BookmarkBot/` 是本机当前使用的程序，与 GitHub 上的对外发布是两个概念。安装新版本时先核对程序状态、保留旧包和配置；真实数据目录保持独立。对外发布的时间、版本标签、试用范围和下载载体由后续发布工作确定，不因一次推送或本地构建自动变为已公开。
+`release/E7BookmarkBot/` 是本机当前使用的程序，与 GitHub 上的对外发布是两个概念。安装新版本时先核对程序状态、保留旧包、配置及完整 `data/`，避免把运行数据随旧程序移走。对外发布的时间、版本标签、试用范围和下载载体由后续发布工作确定，不因一次推送或本地构建自动变为已公开。
+
+### 数据迁移和本地安装
+
+安装通过回归和程序自检的干净构建：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\install.ps1 -Build ".\builds\build-<时间编号>"
+```
+
+该入口确认助手已关闭，逐项校验安装文件，保留现有 `config.json`，将整个 `data/` 带入新程序目录，再将旧程序移入 `trash/`。切换失败时恢复旧程序和数据；安装记录进入该次构建的 `installation.json`。不向对外分发包中复制本机配置或数据。
+
+从旧 AppData 目录迁移时，先关闭所有助手，目标必须尚不存在：
+
+```powershell
+.\.venv\Scripts\python.exe -B .\tools\portable.py migrate "$env:LOCALAPPDATA\E7Helper" ".\release\E7BookmarkBot\data" --archive
+```
+
+迁移在 `builds/data-migration-<编号>/` 暂存，通过 SQLite 备份接口包含已提交的 WAL 数据，核对完整性、记录内容及其它文件后才启用目标；`--archive` 将原目录保留到 `backups/`。失败不覆盖已有目标数据。历史中的日志路径为相对路径，完整迁移后继续有效；旧日志和报告内容按原样保留。后续源码运行与 release 各自使用旁边的 `data/`，离线验证继续使用独立覆盖目录。
+
+### 版本同步
 
 版本号取自 `bot/records.py`。功能变化和修复记入版本记录；重要文档及工作区维护按主题合并记录，临时备忘、补测安排和零碎文字修订留在待办或 Git 提交中。文档维护不增加助手功能版本。
 

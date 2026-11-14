@@ -17,6 +17,10 @@ REFRESH_POPUP = "cmp_国服神秘商店购买确认"
 class FastFlowError(Exception):
     """本轮快速判断未完成，需要先恢复商店并核对刷新结果。"""
 
+    def __init__(self, message, reason=None):
+        super().__init__(message)
+        self.reason = reason or message
+
 
 class FastShop:
     def __init__(self, bot):
@@ -290,7 +294,9 @@ class FastShop:
             if self.lower_gate.update(image, self.bot.shop_ready(), time.monotonic()):
                 return
             self.bot._pause(.04)
-        raise FastFlowError("下半屏四行尚未到位")
+        if not self.bot.shop_ready():
+            raise FastFlowError("下滑核对时商店画面不可扫描，等待页面恢复", reason="shop_unavailable")
+        raise FastFlowError("下滑后商品列表位置仍未到位", reason="scroll_position")
 
     def refresh(self):
         self.confirm_pending()
