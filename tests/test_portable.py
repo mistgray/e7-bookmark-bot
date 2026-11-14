@@ -3,6 +3,7 @@ from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -61,6 +62,18 @@ class PortableTests(unittest.TestCase):
         with patch.dict(os.environ, {'E7_HELPER_DATA_DIR':str(self.root / 'test-only')}, clear=True):
             self.assertEqual(paths.data_root(), self.root / 'test-only')
             self.assertFalse(paths.data_root().exists())
+
+    def test_install_entry_parses_with_windows_powershell_default_encoding(self):
+        script = Path(__file__).resolve().parents[1] / 'tools/install.ps1'
+        command = r'''$tokens=$null; $errors=$null;
+[System.Management.Automation.Language.Parser]::ParseInput(
+    [System.IO.File]::ReadAllText($env:E7_INSTALL_SCRIPT, [System.Text.Encoding]::Default),
+    [ref]$tokens, [ref]$errors) | Out-Null;
+if($errors.Count){$errors | Out-String | Write-Output; exit 1}'''
+        result = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', command],
+            env=dict(os.environ, E7_INSTALL_SCRIPT=str(script)), capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_migration_includes_committed_wal_and_preserves_relative_log_paths(self):
         source, database = self.source()
