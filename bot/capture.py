@@ -7,20 +7,27 @@ import threading
 from PIL import Image
 
 
+class CaptureUnavailable(RuntimeError):
+    """当前安装或系统没有原生截图能力，本局无需反复加载接口。"""
+
+
 class MuMuCapture:
     def __init__(self, mumu_dir, index, package):
         self.owner = threading.get_ident()
         self.handle = 0
         self._dll_dir = None
         if os.name != "nt" or ctypes.sizeof(ctypes.c_void_p) != 8:
-            raise RuntimeError("快速截图需要 Windows 64 位环境")
+            raise CaptureUnavailable("原生截图需要 Windows 64 位环境")
         nx_main = Path(mumu_dir)
         self.path = nx_main / "sdk" / "external_renderer_ipc.dll"
         if not self.path.is_file():
-            raise RuntimeError("当前 MuMu 安装未提供快速截图接口")
+            raise CaptureUnavailable("当前 MuMu 安装未提供原生截图接口")
         try:
-            self._dll_dir = os.add_dll_directory(str(self.path.parent))
-            self.dll = ctypes.CDLL(str(self.path))
+            try:
+                self._dll_dir = os.add_dll_directory(str(self.path.parent))
+                self.dll = ctypes.CDLL(str(self.path))
+            except OSError as error:
+                raise CaptureUnavailable("MuMu 原生截图库无法加载: %s" % error) from error
             self.dll.nemu_connect.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
             self.dll.nemu_connect.restype = ctypes.c_int
             self.dll.nemu_disconnect.argtypes = [ctypes.c_int]

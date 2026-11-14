@@ -65,6 +65,9 @@ class Device:
         self._adb_env["ANDROID_ADB_SERVER_PORT"] = ADB_SERVER_PORT
         self._native_capture = None
         self._fast_capture_attempted = False
+        self._fast_capture_retry_at = 0.
+        self._fast_capture_unavailable = False
+        self.capture_generation = 0
 
     # -------------------------------------------------- 定位与实例管理
 
@@ -205,11 +208,15 @@ class Device:
         return getattr(self, "_native_capture", None) is not None
 
     def start_fast_capture(self, retry=False):
-        """在刷取线程启用；仅由核心在商店恢复并核对结果后显式重连。"""
+        """在刷取线程启用；失败后由核心在安全边界显式重试。"""
         if self._stop_requested():
             return False
         if self.fast_capture_active:
             return True
+        if getattr(self, "_fast_capture_unavailable", False):
+            return False
+        if time.monotonic() < getattr(self, "_fast_capture_retry_at", 0.):
+            return False
         if getattr(self, "_fast_capture_attempted", False) and not retry:
             return False
         self._fast_capture_attempted = True
@@ -224,12 +231,17 @@ class Device:
                 capture.close()
                 return False
             self._native_capture = capture
-            self.log("[device] 已启用 MuMu 快速截图")
+            self.capture_generation = getattr(self, "capture_generation", 0) + 1
+            self._fast_capture_retry_at = 0.
+            self.log("[device] 已启用 MuMu 原生截图")
             return True
         except Exception as error:
             if capture is not None:
                 capture.close()
-            self.log("[device] 快速截图不可用，使用普通截图: %s" % error)
+            from .capture import CaptureUnavailable
+            self._fast_capture_unavailable = isinstance(error, CaptureUnavailable)
+            self._fast_capture_retry_at = time.monotonic() + 30
+            self.log("[device] MuMu 原生截图不可用，使用 ADB 截图: %s" % error)
             return False
 
     def close(self):
@@ -237,6 +249,7 @@ class Device:
         capture = getattr(self, "_native_capture", None)
         self._native_capture = None
         if capture is not None:
+            self.capture_generation = getattr(self, "capture_generation", 0) + 1
             capture.close()
 
     def screenshot(self):
@@ -250,8 +263,9 @@ class Device:
                 return None if self._stop_requested() else image
             except Exception as error:
                 self.close()
-                self.log("[device] 快速截图中断，切换普通截图: %s" % error)
-        return self._screenshot_adb()
+                self._fast_capture_retry_at = time.monotonic() + 30
+                self.log("[device] MuMu 原生截图中断，改用 ADB 截图: %s" % error)
+        return None if self._stop_requested() else self._screenshot_adb()
 
     def _screenshot_adb(self):
         """截图, 返回 PIL Image (RGB) 或 None。

@@ -25,9 +25,15 @@ class PurchaseEvidence:
         self.last_frame = None
         self.since = None
         self.samples = 0
+        self.source = None
 
     @measured("operations", "recognition.purchase")
-    def observe(self, image, now):
+    def observe(self, image, now, source=None):
+        if source != self.source:
+            self.last_frame = None
+            self.since = None
+            self.samples = 0
+            self.source = source
         if image is None:
             self.last_frame = None
             self.since = None

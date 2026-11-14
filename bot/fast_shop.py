@@ -35,12 +35,13 @@ class FastShop:
         self.top_extra = False
         self.purchase_context = None
         self.expected_targets = {}
+        self._capture_source = None
 
     def activate(self, reconnect=False):
-        started = (self.bot.dev.start_fast_capture(retry=True) if reconnect
-                   else self.bot.dev.start_fast_capture())
-        if not started:
-            return False
+        if reconnect:
+            self.bot.dev.start_fast_capture(retry=True)
+        else:
+            self.bot.dev.start_fast_capture()
         wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "商店画面与天空石数量")
         while wait.waiting():
             image = self.snap(wait=wait)
@@ -77,16 +78,32 @@ class FastShop:
                       self.bot.stats.found.get("mul_神秘奖牌", 0),
                       self.bot.stats.spent_gold, self.bot.stats.spent_diamond))
 
-    def snap(self, require_native=True, wait=None):
+    def _sync_sampling(self):
+        """换来源后重新积累稳定帧；仅按取图耗时适配 ADB 的采样间隔。"""
+        source = self.bot._frame_source
+        gates = (self.top_gate, self.upper_gate, self.lower_gate)
+        if source != self._capture_source:
+            for gate in gates:
+                gate.reset()
+            self._capture_source = source
+        gap = (.20 if source[0] == "native" else
+               min(2., max(.20, self.bot._capture_seconds + .25)))
+        for gate in gates:
+            gate.max_gap = gap
+
+    def snap(self, wait=None):
         if not self.bot.snap():
             raise FastFlowError("截图失败，当前画面已作废")
+        if self.bot.v.img.size != (1280, 720):
+            raise FastFlowError("快速刷取需要 1280×720 画面，当前截图尺寸不符")
         if not self.bot._resolve_network(wait or self._pending_wait):
             if self.bot._network_prompt() is not None:
                 raise NetworkRestart("网络响应仍未恢复，转入游戏页面恢复")
             raise FastFlowError("网络等待后尚未取得可读取的画面")
         self.observe_refresh()
-        if require_native and not self.bot.dev.fast_capture_active:
-            raise FastFlowError("快速截图已切换为普通截图")
+        if self.bot.v.img.size != (1280, 720):
+            raise FastFlowError("快速刷取需要 1280×720 画面，当前截图尺寸不符")
+        self._sync_sampling()
         return self.bot.v.img
 
     @measured("stages", "refresh", when=lambda self, *a, **kw: self.pending is not None)
@@ -104,7 +121,7 @@ class FastShop:
             if not self._pending_wait.waiting():
                 raise FastFlowError("已发送刷新确认，天空石数量变化尚未确认")
             self.bot._pause(.04)
-            self.snap(require_native=False, wait=self._pending_wait)
+            self.snap(wait=self._pending_wait)
 
     def changed_unpurchased_row(self, image):
         """对比同一商品位，排除售罄与尚未加载的旧图造成的假变化。"""
@@ -125,6 +142,10 @@ class FastShop:
 
     def scan_stock(self):
         with stage("scan_upper"):
+            # 只在完整扫描开始、无待确认交易时重试接口，不打断购买或刷新核对。
+            if (not self.bot.dev.fast_capture_active and self.pending is None
+                    and self.bot._pending_purchase is None and self.bot.shop_ready()):
+                self.bot.dev.start_fast_capture(retry=True)
             self.bot._scroll_offset = 0
             image = self.snap()
             self.old_top = image.copy()
@@ -241,7 +262,7 @@ class FastShop:
         context = self.purchase_context
         wait = ResponseWait(self.bot.log, self.bot.cfg["result_timeout"], "购买确认弹窗")
         while wait.waiting():
-            self.snap(require_native=False, wait=wait)
+            self.snap(wait=wait)
             if self.bot.v.cmp(BUY_POPUP) is not None:
                 return True
             if (not retried and time.monotonic() - started >= .65

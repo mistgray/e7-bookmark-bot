@@ -180,6 +180,7 @@ class ViewportGate:
         self.centers = TOP_CENTERS if upper else BOTTOM_CENTERS
         key = "top_button_offsets" if upper else "bottom_button_offsets"
         self.expected = assets.layout[key]
+        self.max_gap = .20
         self.reset()
 
     def reset(self):
@@ -215,7 +216,7 @@ class ViewportGate:
         if not eligible:
             self.reset()
             return False
-        if self.previous is None or not 0 < now - self.previous_at < .20:
+        if self.previous is None or not 0 < now - self.previous_at < self.max_gap:
             self.since = now
         elif not compare_rows(self.previous, image, self.regions):
             self.since = now
@@ -227,6 +228,7 @@ class ViewportGate:
 class TopGate:
     def __init__(self, assets):
         self.assets = assets
+        self.max_gap = .20
         self.reset()
 
     def reset(self):
@@ -265,7 +267,7 @@ class TopGate:
         if not eligible:
             self.reset()
             return False
-        if self.previous is None or not 0 < now - self.previous_at < .20:
+        if self.previous is None or not 0 < now - self.previous_at < self.max_gap:
             self.since = now
         elif not compare_rows(self.previous, image, TOP_REGIONS[:2], inset=30):
             self.since = now

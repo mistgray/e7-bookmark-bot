@@ -141,6 +141,8 @@ class BookmarkBot:
         self.end_reason = ""
         self._previous_frame = (None, None)
         self._frame_at = None
+        self._frame_source = None
+        self._capture_seconds = 0.
         self._last_action = None
         self._incident_tags = set()
         self._last_region = None          # 列表区域灰度图 (滑动/刷新检测用)
@@ -304,12 +306,9 @@ class BookmarkBot:
 
     def _disable_fast_mode(self, reason):
         fast = self._fast
-        # 接口仍可读，或普通截图明确显示游戏离开商店时，可先恢复后重连。
-        # 正常商店中的接口失效及非预期异常沿用兼容回退，后端重连另行维护。
+        # 流程失败与截图来源无关；先恢复界面，再以可用的新图重开快速流程。
         network_restart = isinstance(reason, NetworkRestart)
-        retryable = network_restart or (isinstance(reason, FastFlowError) and
-                     (self.dev.fast_capture_active or
-                      (self.v.img is not None and not self.shop_ready())))
+        retryable = network_restart or isinstance(reason, FastFlowError)
         if not network_restart:
             self._fast_failures += 1
         self._fast_resume_pending = retryable and not self._fast_blocked
@@ -397,7 +396,10 @@ class BookmarkBot:
         # 先作废旧帧: 截图失败或抛出异常时, 后续不能沿用旧画面点击/判定。
         self.v.clear_frame()
         self._last_region = None
+        self._frame_source = None
+        started = time.monotonic()
         img = self.dev.screenshot()
+        self._capture_seconds = time.monotonic() - started
         if img is None:
             self.timings.event("capture_failures")
             self._check_stop()
@@ -406,6 +408,8 @@ class BookmarkBot:
         self.timings.event("capture_native" if getattr(self.dev, "fast_capture_active", False)
                            else "capture_adb")
         self.v.set_frame(img)
+        self._frame_source = ("native" if getattr(self.dev, "fast_capture_active", False) else "adb",
+                              getattr(self.dev, "capture_generation", 0))
         self._frame_at = now()
         x1r, y1r, x2r, y2r = self.p["region"]["商店_找色搜索区"]
         self._last_region = np.asarray(
@@ -1444,7 +1448,8 @@ class BookmarkBot:
         if attempt is None:
             return False
         image = self.v.img if self.v.img is not None and self.shop_ready() else None
-        if not attempt["evidence"].observe(image, time.monotonic()):
+        if not attempt["evidence"].observe(image, time.monotonic(),
+                                          source=getattr(self, "_frame_source", None)):
             return False
         name = attempt["name"]
         # 先清除待核实状态，避免保存异常或停止收尾重复计数。
@@ -1468,15 +1473,11 @@ class BookmarkBot:
         if self._pending_refresh is not None:
             return False
         if self._fast is not None:
-            if not self.dev.fast_capture_active:
-                self._disable_fast_mode(FastFlowError("快速截图已切换为普通截图"))
+            try:
+                return self._fast.refresh()
+            except FastFlowError as error:
+                self._disable_fast_mode(error)
                 return False
-            else:
-                try:
-                    return self._fast.refresh()
-                except FastFlowError as error:
-                    self._disable_fast_mode(error)
-                    return False
         return self._refresh_ordinary()
 
     def _refresh_ordinary(self):

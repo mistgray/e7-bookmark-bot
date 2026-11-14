@@ -54,14 +54,14 @@ class FastResumeTests(unittest.TestCase):
         self.bot._start_fast_mode.assert_called_once_with(recovering=True)
         self.assertEqual(self.bot.stats.refreshes, 1)
 
-    def test_capture_failure_in_clear_shop_blocks_automatic_reopening(self):
+    def test_flow_failure_with_adb_capture_can_reopen_fast_after_recovery(self):
         self.dev.fast_capture_active = False
         self.bot._disable_fast_mode(FastFlowError('native unavailable'))
-        self.assertTrue(self.bot._fast_blocked)
+        self.assertFalse(self.bot._fast_blocked)
         self.bot.v.set_frame(self.shop)
         self.bot._start_fast_mode = Mock()
         self.bot._resume_fast_mode()
-        self.bot._start_fast_mode.assert_not_called()
+        self.bot._start_fast_mode.assert_called_once_with(recovering=True)
 
     def test_native_read_interrupted_while_game_is_away_can_reconnect_after_recovery(self):
         self.dev.fast_capture_active = False
@@ -94,6 +94,7 @@ class FastResumeTests(unittest.TestCase):
 
     def test_failed_reinitialization_stays_in_ordinary_mode(self):
         self.dev.start_fast_capture.return_value = False
+        self.dev.screenshot = Mock(return_value=None)
         self.bot._fast = None
         self.bot._fast_resume_pending = True
         self.bot._resume_fast_mode()
