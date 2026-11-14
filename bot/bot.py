@@ -38,6 +38,7 @@ from .purchase import PurchaseEvidence
 from .timing import RunTiming, measured, stage as timing_stage
 from .waiting import ResponseWait
 from .network import detect_network_prompt, NetworkRestart, NetworkUnavailable
+from .title import detect_title
 
 
 class BotStopped(BaseException):
@@ -68,6 +69,9 @@ NETWORK_PAGES = ('disconnect', 'network_retry', 'network_wait', 'network_loading
 PAGE_LABELS = {
     'signin': '每日签到', 'announce': '公告', 'shop': '秘密商店', 'lobby': '大厅',
     'health': '健康游戏忠告', 'startup': '游戏启动画面', 'white': '白屏或白色过渡画面',
+    'title': '点击开始界面',
+    'title_wait': '开始界面特征尚未完整，等待轻触提示',
+    'black': '黑色空画面，等待有效画面',
     'disconnect': '服务器连接中断提示', 'network_retry': '可点击的网络重试提示',
     'network_wait': '网络重连倒计时或等待提示', 'network_loading': '网络加载画面',
     'unknown': '尚未识别的界面', 'capture_failed': '尚未取得有效画面',
@@ -161,6 +165,8 @@ class BookmarkBot:
         self._network_restarts = 0
         self._network_elapsed = 0.
         self._nav_pages = {}
+        self._title_frame = None
+        self._title_cached = None
         self.timings = RunTiming()
 
     def _network_prompt(self):
@@ -485,11 +491,14 @@ class BookmarkBot:
           announce    公告窗 (含金tab+深窗体, 必须先于 white: 窗体四周可能偏亮)
           disconnect  服务器连接中断
           network_retry / network_wait / network_loading  可重试、倒计时及加载
-          shop        秘密商店 (锚点已含暗色守卫, 白屏不会误报)
+          shop        无遮挡秘密商店 (标题与刷新锚点同时匹配，无购买/刷新候选弹窗)
           lobby       大厅
           health      健康忠告 (白屏黑字, 结构判定, 含淡入淡出中间态)
           white       其它白色画面 (白色加载页/白闪: 动作=等待)
           startup     Android 游戏启动图标 (等待启动引导)
+          title       点击开始界面 (点击后观察，不发送返回)
+          title_wait  只有部分开始特征 (等待提示完整，不点击)
+          black       几乎纯黑的空画面 (等待新画面)
           unknown     未知 (动作=清扫/回大厅)
         每个页面的下一跳 (状态转移约定):
           health/white → announce → (点X) → lobby → shop
@@ -508,7 +517,7 @@ class BookmarkBot:
         if prompt is not None:
             return {'disconnect':'disconnect', 'retry_ready':'network_retry',
                     'retry_wait':'network_wait', 'loading':'network_loading'}[prompt.kind]
-        if self.in_shop():
+        if self.shop_ready():
             return "shop"
         if self.in_lobby():
             return "lobby"
@@ -518,7 +527,27 @@ class BookmarkBot:
             return "white"
         if self._on_startup_screen():
             return "startup"
+        features = self._title_features()
+        if features.confirmed:
+            return "title"
+        if features.possible:
+            return 'title_wait'
+        if self._is_black_frame():
+            return 'black'
         return "unknown"
+
+    def _is_black_frame(self):
+        if self.v.img is None:
+            return False
+        pixels = np.asarray(self.v.img.convert('L'))
+        return bool((pixels <= 12).mean() > .995)
+
+    def _title_features(self):
+        image = self.v.img
+        if image is None or image is not self._title_frame:
+            self._title_frame = image
+            self._title_cached = detect_title(self.v)
+        return self._title_cached
 
     def _on_startup_screen(self):
         """当前国服启动图标及均匀暗底；不把普通未知页面当作启动。"""
@@ -533,8 +562,8 @@ class BookmarkBot:
 
     @measured("operations", "recognition.page")
     def in_shop(self):
-        """商店判定 = 双判定点(tab+立即更新同时命中) 或 商店专属弹窗可见。
-        - 弹窗会压暗背景遮蔽判定点 → 弹窗出现时靠弹窗 cmp 判定 (它们只在商店出现)
+        """商店场景候选 = 双判定点(tab+立即更新同时命中) 或 购买/刷新候选弹窗。
+        - 弹窗会压暗背景遮蔽判定点 → 业务层保留候选匹配，导航完成由 shop_ready 确认
         - 双判定点防'未完全遮挡商店的界面'误判 (2026-09-14 装备列表教训)
         - 白屏防御 (2026-09-19): 锚点全是白色文字像素, 健康忠告/白色加载页会全部误命中;
           锚点已加暗色守卫点 (字典层), 此处再加整帧白屏比例防御双保险"""
@@ -543,7 +572,7 @@ class BookmarkBot:
         if self.v.cmp("cmp_国服一般商店") is not None and \
            self.v.cmp("cmp_国服神秘商店立即更新") is not None:
             return True
-        # 弹窗态 (购买确认 / 刷新确认)
+        # 候选弹窗（通用按钮可能被其他窗口复用；导航完成另用 shop_ready）。
         return self.v.cmp(BUY_POPUP) is not None or \
                self.v.cmp(REFRESH_POPUP) is not None
 
@@ -595,6 +624,8 @@ class BookmarkBot:
                 return
             if self._close_daily_signin():
                 continue
+            if self._close_support_notice():
+                continue
             acted = False
             for mark, close_key in KNOWN_POPUPS:
                 if self.v.cmp(mark):
@@ -610,6 +641,18 @@ class BookmarkBot:
                 return
 
     # ================================================================ 导航
+
+    def _close_support_notice(self):
+        """辅助英雄友情点数通知使用左下关闭，避免通用返回触发退出确认。"""
+        self._check_stop()
+        if self.v.cmp(BUY_POPUP) is not None or self.v.cmp(REFRESH_POPUP) is not None:
+            return False  # 先由弹窗清扫取消前层确认窗口，不操作被遮挡的通知。
+        if self.v.find_template('support_notice', region=(360,70,920,170), thresh=.88) is None:
+            return False
+        self._nav_input("检测到辅助英雄友情点数通知，尝试点击左下角关闭", '通用通知_关闭')
+        self._pause(.6)
+        self.snap()
+        return True
 
     def _menu_lit(self):
         """菜单按钮'亮着'(可点开): 蓝方块亮度检测。
@@ -656,6 +699,8 @@ class BookmarkBot:
     def _return_state(self):
         """返回过程每次取图后的统一分流，None 才允许通用返回动作。"""
         page = self._nav_page('返回大厅')
+        if page == 'unknown' and self._close_support_notice():
+            return 'wait'
         if page == 'capture_failed':
             return 'wait'
         if page == 'signin':
@@ -665,10 +710,10 @@ class BookmarkBot:
             self._network_step(recovering=True)
             self._pause(.2)
             return 'wait'
-        if page == 'white':
+        if page in ('white', 'black'):
             self._pause(1.0)
             return 'wait'
-        if page in ('announce', 'health', 'startup'):
+        if page in ('announce', 'health', 'startup', 'title', 'title_wait'):
             self.log("[nav] 转入游戏启动与公告恢复流程")
             return 'recover'
         if page == 'lobby':
@@ -875,8 +920,8 @@ class BookmarkBot:
                 self._network_step(recovering=True)
                 self._pause(.2)
                 continue
-            if page == "signin":
-                return True             # 交给恢复阶段按返回关闭，不执行加载期补点
+            if page in ('signin', 'title', 'title_wait'):
+                return True             # 交给进入大厅阶段按页面处理，不执行未知补点
             if page == "announce":
                 if not logged:
                     self.log("[announce] 公告界面已出现 (等待 %.1fs)" % (time.time() - t0))
@@ -887,7 +932,7 @@ class BookmarkBot:
                 # 继续等公告只会空转到超时 —— 交还调用方按实际页面处理
                 self.log("[announce] 等待期间已到%s，按当前页面继续" % PAGE_LABELS[page])
                 return True
-            if page in ('health', 'startup', 'white'):
+            if page in ('health', 'startup', 'white', 'black'):
                 prev = None
                 self._pause(1.0)
                 continue
@@ -904,37 +949,72 @@ class BookmarkBot:
         return False
 
     def _tap_until_lobby(self, timeout=150):
-        """
-        掉线/重启恢复流程 (用户实测方案):
-        公告与每日签到按返回关闭；明确启动和加载状态只等。
-        未知推进页面每隔 5s 点一次左下角，最多 20 次；公告仍在时补点关闭按钮。
-        """
+        """开始提示就绪后点击；未知窗口用左下角，返回仅用于公告和签到。"""
         deadline = time.time() + timeout
         clicks = 0
+        signin_returns = 0
+        prompt_wait_logged = False
+        start_attempts = 0
+        last_start = None
+        next_corner = 0.
+        unknown_since = None
         self._nav_pages.pop('公告后恢复', None)
         while time.time() < deadline:
             self._check_stop()
             if not self.snap():
+                unknown_since = None
                 self._pause(1.0)
                 continue
             page = self._nav_page('公告后恢复')
+            current_time = time.monotonic()
+            if page != 'unknown':
+                unknown_since = None
             if page == 'signin':
-                self._close_daily_signin()
+                if self._close_daily_signin():
+                    signin_returns += 1
                 continue
             if page in NETWORK_PAGES:
+                if page == 'disconnect':
+                    prompt_wait_logged = False
+                    start_attempts = 0
+                    last_start = None
                 self._network_step(recovering=True)
                 self._pause(.2)
                 continue
-            if page in ('health', 'startup', 'white'):
+            if page in ('health', 'startup', 'white', 'black'):
+                if page in ('health', 'startup'):
+                    prompt_wait_logged = False
+                    start_attempts = 0
+                    last_start = None
                 self._pause(1.0)
                 continue
             if page == 'lobby':
-                self.log("[announce] 已回到大厅 (共点击 %d 次)" % clicks)
+                self.log("[announce] 已回到大厅；未知窗口左下点击 %d 次，签到返回 %d 次" % (clicks, signin_returns))
                 return True
             if page == 'shop':
                 self.log("[announce] 已回到秘密商店")
                 return True
+            if page in ('title', 'title_wait'):
+                if page == 'title_wait' or not self._title_features().prompt:
+                    if start_attempts == 0 and not prompt_wait_logged:
+                        self.log("[nav] 等待开始界面和轻触画面开始提示就绪")
+                        prompt_wait_logged = True
+                    self._pause(.2)
+                    continue
+                # 标记闪烁不代表离开开始页；仅在已确认页面上重试开始，最多三次。
+                if start_attempts < 3 and (last_start is None or current_time - last_start >= 2):
+                    start_attempts += 1
+                    self._nav_input("识别到开始界面，尝试点击开始，第 %d/3 次" % start_attempts,
+                                    '开始界面_轻触开始')
+                    last_start = time.monotonic()
+                    if start_attempts == 3:
+                        self.log("[nav] 已尝试开始三次，继续观察页面变化")
+                self._pause(.2)
+                continue
             if page == 'announce':
+                prompt_wait_logged = False
+                start_attempts = 0
+                last_start = None
                 # 关闭公告: 优先系统返回键 (X 位置随官方版本漂移, back 是系统级稳定手段
                 # —— 2026-09-19 用户实测 back 可关公告; 失败再补点 X 兜底)
                 self._nav_input("尝试按返回关闭公告")
@@ -945,14 +1025,21 @@ class BookmarkBot:
                     self._nav_input("公告仍在，尝试点击公告关闭按钮", '公告_关闭')
                     self._pause(2.5)
                 continue
-            # 公告关闭后的未知标题或推进页面，每 5s 点一次左下角。
+            # 未知窗口沿用左下角；间隔中继续取图，不能到大厅后还继续点击。
+            if unknown_since is None:
+                unknown_since = current_time
+            if current_time - unknown_since < 1 or current_time < next_corner:
+                self._pause(.2)
+                continue
             # (复用商店"立即更新"坐标; 画面中心会误触礼包弹窗 — 2026-09-14 用户实测)
             clicks += 1
             if clicks > 20:
                 self.log("[announce] 已尝试点击左下角 20 次，仍未回到大厅，结束本次恢复")
                 return False
             self._nav_input("尝试点击左下角推进游戏，第 %d/20 次" % clicks, '商店_立即更新')
-            self._pause(5.0)
+            next_corner = time.monotonic() + 5
+            unknown_since = None
+            self._pause(.2)
         self.log("[announce] 恢复超时")
         return False
 
@@ -1010,7 +1097,7 @@ class BookmarkBot:
                 if self._wait_announcement(timeout=60):
                     break                   # 公告已出现 (或画面已自行推进) → 恢复阶段
                 continue
-            if page in ("announce", "signin"):
+            if page in ("announce", "signin", "title", "title_wait"):
                 seen_notice = True
                 break                       # 公告或签到出现 → 进入恢复阶段
             self._pause(0.5)                # white/unknown: 闪屏/加载中, 暂无可识别界面
@@ -1083,9 +1170,8 @@ class BookmarkBot:
                 self._wait_game_boot(timeout=60)
                 self.snap()
                 continue
-            if page == "announce":
-                # 公告明确捕获后才执行: 点X → 加载期每5s点击 → 大厅
-                self.log("[boot] 检测到公告界面, 执行掉线恢复流程 ...")
+            if page in ('announce', 'title', 'title_wait'):
+                self.log("[boot] 检测到%s，继续进入大厅" % PAGE_LABELS[page])
                 if self._tap_until_lobby() and self.enter_shop() and self._prepare_shop():
                     return True
                 continue
@@ -1094,7 +1180,7 @@ class BookmarkBot:
                 self.log("[boot] 检测到健康游戏提示, 等待公告界面 ...")
                 self._wait_announcement(30)
                 continue
-            if page == "white":
+            if page in ('white', 'black'):
                 self._pause(1.0)            # 白色加载页: 等待, 不做任何点击
                 self.snap()
                 continue
