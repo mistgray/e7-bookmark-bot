@@ -136,6 +136,9 @@ def main():
                 dev.close()
         finally:
             try:
+                finalize = getattr(bot, 'finish_diagnostics', None)
+                if callable(finalize):
+                    finalize(status, reason)
                 session.finish(bot.stats.as_dict() if bot is not None else None, status, reason)
             finally:
                 store.close()

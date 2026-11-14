@@ -27,6 +27,7 @@ PC 方案本身具有便利性与差异化空间。Android/APK 没有确定开�
 | `bot/fast_shop.py`、`bot/fast_vision.py` | 快速刷取动作、刷新结果与天空石消耗确认、行位置及便携识别资源读取 |
 | `bot/vision.py` | 点位字典解析、比色、找色和模板匹配 |
 | `bot/records.py` | 功能版本、运行记录、SQLite 历史、日志与故障上下文 |
+| `bot/diagnostics.py` | 首次和最近异常暂存、恢复链计数、重复报告与最终异常分级 |
 | `bot/history.py` | 历史汇总、跨局近期窗口和评价读取 |
 | `bot/luck.py` | 运势模型、百分位和称号 |
 | `bot/paths.py` | 程序、资源及运行数据路径 |

@@ -15,7 +15,7 @@ from pathlib import Path
 from . import paths
 from .luck import luck, luck_single
 
-APP_VERSION = "v3.13.13"
+APP_VERSION = "v3.13.14"
 LUCK_VERSION = "sample-adjusted-binomial-v1"
 
 
@@ -301,6 +301,8 @@ class RunSession:
         self.finished = False
         self.recording_error = ""
         self.incident_tags = set()
+        self._incident_paths = {}
+        self._warning_incident_tags = set()
 
     @property
     def diagnostic_dir(self):
@@ -359,15 +361,27 @@ class RunSession:
                 self.log("[!] 最终记录写入失败: %s" % error)
             label = {"completed": "完成", "stopped": "停止", "failed": "失败"}.get(status, status)
             self.log("[record] 本局结束: %s%s" % (label, " · " + reason if reason else ""))
+            if status == 'failed' and self.mode in ('real', 'dry_run') and 'terminal' not in self._incident_paths:
+                self.incident('terminal', stats or {}, [],
+                    dict(severity='terminal', page='unavailable',
+                         outcome=dict(status=status, reason=reason or self.recording_error),
+                         screenshot_note='任务结束时没有可用现场，详细经过见文字日志'),
+                    terminal=True)
 
-    def incident(self, tag, stats, frames, context):
-        if tag in self.incident_tags or len(self.incident_tags) >= 3:
+    def incident(self, tag, stats, frames, context, update=False, terminal=False):
+        previous = self._incident_paths.get(tag)
+        if previous is not None and not update:
             return None
-        destination = self.diagnostic_dir / (datetime.now().strftime("%H%M%S-%f") + "-" + tag)
+        if not terminal and previous is None and len(self._warning_incident_tags) >= 3:
+            return None
+        destination = previous or self.diagnostic_dir / (datetime.now().strftime("%H%M%S-%f") + "-" + tag)
         try:
             result = save_incident(destination, tag, stats, frames,
                                    dict(context, run_id=self.id, recent_logs=list(self.recent)))
             self.incident_tags.add(tag)
+            self._incident_paths[tag] = destination
+            if not terminal:
+                self._warning_incident_tags.add(tag)
             return result
         except OSError as error:
             self.log("[!] 异常记录保存失败: %s" % error)
@@ -377,16 +391,31 @@ class RunSession:
 def save_incident(destination, tag, stats, frames, context):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    try:
+        old_images = json.loads((destination / 'context.json').read_text(encoding='utf-8')).get('images', [])
+    except (OSError, ValueError):
+        old_images = []
     images = []
     seen = set()
     for role, image, captured_at in frames:
         if image is None or id(image) in seen:
             continue
         seen.add(id(image))
-        image.save(destination / (role + ".png"))
+        temporary = destination / (role + '.png.tmp')
+        image.save(temporary, format='PNG')
+        temporary.replace(destination / (role + '.png'))
         images.append({"file": role + ".png", "captured_at": captured_at})
     report = dict(context, created_at=now(), tag=tag, stats=stats, images=images,
                   screenshot_unavailable=not images)
-    (destination / "context.json").write_text(json.dumps(report, ensure_ascii=False, indent=2),
-                                               encoding="utf-8")
+    temporary = destination / 'context.json.tmp'
+    temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporary.replace(destination / 'context.json')
+    current = {image['file'] for image in images}
+    for image in old_images:
+        name = image.get('file', '')
+        if name and Path(name).name == name and name.endswith('.png') and name not in current:
+            try:
+                (destination / name).unlink()
+            except OSError:
+                pass
     return destination

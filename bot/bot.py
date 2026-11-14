@@ -25,6 +25,7 @@ import random
 import threading
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +40,7 @@ from .timing import RunTiming, measured, stage as timing_stage
 from .waiting import ResponseWait
 from .network import detect_network_prompt, NetworkRestart, NetworkUnavailable
 from .title import detect_title
+from .diagnostics import Diagnostics, IncidentSnapshot
 
 
 class BotStopped(BaseException):
@@ -144,7 +146,8 @@ class BookmarkBot:
         self._frame_source = None
         self._capture_seconds = 0.
         self._last_action = None
-        self._incident_tags = set()
+        self._diagnostic_paths = {}
+        self._diagnostics = Diagnostics(self._write_diagnostic)
         self._last_region = None          # 列表区域灰度图 (滑动/刷新检测用)
         self._scroll_offset = 0          # 当前列表滚动像素量 (排位推算用)
         self._refresh_fails = 0          # 连续刷新未生效计数
@@ -426,31 +429,72 @@ class BookmarkBot:
         self._last_action = {"point": key, "position": pos, "at": now()}
         return self.dev.tap(pos[0], pos[1], jitter=jitter)
 
-    def save_anomaly(self, tag):
-        # 已观测画面只用于诊断，不重新截图/连接，避免错过现场或遮蔽异常。
-        if tag in self._incident_tags or len(self._incident_tags) >= 3:
-            return
+    def _diagnostic_snapshot(self, tag):
+        # 暂存独立现场，不重新截图、连接或输入，也不沿用旧图作业务判断。
         frames = [("before", *self._previous_frame), ("observed", self.v.img, self._frame_at)]
-        context = {"page": self.classify_page() if self.v.img is not None else "capture_failed",
-                   "last_action": self._last_action, "traceback": traceback.format_exc(),
-                   "app_version": APP_VERSION}
+        try:
+            page = self.classify_page() if self.v.img is not None else "capture_failed"
+        except Exception as error:
+            page = "classification_failed"
+            classification_error = str(error)
+        else:
+            classification_error = None
+        context = {"page": page, "last_action": self._last_action,
+                   "app_version": APP_VERSION, "end_reason": self.end_reason}
+        if classification_error:
+            context['classification_error'] = classification_error
+        trace = traceback.format_exc()
+        if not trace.startswith('NoneType: None'):
+            context['traceback'] = trace
+        if self.session:
+            context['recent_logs'] = list(self.session.recent)
         tracker = self._pending_refresh or self._fast
         if tracker is not None and tracker.pending is not None:
             context["unconfirmed_refresh"] = dict(tracker.pending)
         purchase = self._pending_purchase
         if purchase is not None:
             context["unconfirmed_purchase"] = {key: purchase[key] for key in (
-                "name", "button", "refresh_index", "confirmation_sent", "started_at")}
+                "name", "button", "refresh_index", "confirmation_sent", "started_at") if key in purchase}
+        return IncidentSnapshot(tag, now(), self.stats.as_dict(), frames, context)
+
+    def _write_diagnostic(self, family, stats, frames, context, terminal):
+        previous = self._diagnostic_paths.get(family)
+        if self.session:
+            destination = self.session.incident(family, stats, frames, context,
+                                                update=True, terminal=terminal)
+        else:
+            if not terminal and previous is None and len(set(self._diagnostic_paths) - {'terminal'}) >= 3:
+                return None
+            destination = previous or self._save_dir / (
+                datetime.now().strftime("%Y%m%d-%H%M%S-%f") + "-" + family)
+            save_incident(destination, family, stats, frames, context)
+        if destination:
+            self._diagnostic_paths[family] = destination
+            if previous is None:
+                self.log("[!] %s: %s" % ("异常报告" if terminal else "重复异常报告", destination))
+        return destination
+
+    def save_anomaly(self, tag):
         try:
-            destination = self.session.incident(tag, self.stats.as_dict(), frames, context) if self.session else \
-                save_incident(self._save_dir / (time.strftime("%Y%m%d-%H%M%S") + "-" + tag),
-                              tag, self.stats.as_dict(), frames, context)
-            if destination:
-                self._incident_tags.add(tag)
-                self.log("[!] 异常记录: %s" % destination)
+            self._diagnostics.note(self._diagnostic_snapshot(tag))
         except Exception as error:
-            self.log("[!] 异常记录保存失败: %s" % error)
+            self.log("[!] 异常现场记录失败: %s" % error)
         self._persist_stats()
+
+    def _diagnostic_recovered(self):
+        try:
+            self._diagnostics.recovered()
+        except Exception as error:
+            self.log("[!] 异常报告更新失败: %s" % error)
+        return True
+
+    def finish_diagnostics(self, status=None, reason=None):
+        try:
+            self._diagnostics.finish(self.end_status if status is None else status,
+                self.end_reason if reason is None else reason,
+                lambda:self._diagnostic_snapshot('run_failed'))
+        except Exception as error:
+            self.log("[!] 异常报告保存失败: %s" % error)
 
     @measured("operations", "recording")
     def _persist_stats(self, purchase=None):
@@ -1177,7 +1221,7 @@ class BookmarkBot:
             if page in ('announce', 'title', 'title_wait'):
                 self.log("[boot] 检测到%s，继续进入大厅" % PAGE_LABELS[page])
                 if self._tap_until_lobby() and self.enter_shop() and self._prepare_shop():
-                    return True
+                    return self._diagnostic_recovered()
                 continue
             if page == "health":
                 # 健康忠告是掉线最早期, 公告随后才出现 —— 此时什么都不点, 只等
@@ -1190,12 +1234,12 @@ class BookmarkBot:
                 continue
             if page == 'shop':
                 if self._prepare_shop():
-                    return True
+                    return self._diagnostic_recovered()
                 continue
             # 4) 大厅 → 进商店
             if page == "lobby":
                 if self.enter_shop() and self._prepare_shop():
-                    return True
+                    return self._diagnostic_recovered()
                 continue
             # 未知页面保留弹窗清扫与通用返回；清扫的新帧先交回完整分类。
             self.sweep_popups()
@@ -1216,7 +1260,7 @@ class BookmarkBot:
         self.log("[boot] 常规恢复未成功, 尝试重启游戏 (恢复时限 %ds)" % self.cfg["soft_recover_deadline"])
         if (self._restart_game() and self.return_to_lobby() is True
                 and self.enter_shop() and self._prepare_shop()):
-            return True
+            return self._diagnostic_recovered()
         self.save_anomaly("ensure_ready_fail")
         return False
 
@@ -1476,6 +1520,7 @@ class BookmarkBot:
             try:
                 return self._fast.refresh()
             except FastFlowError as error:
+                self.save_anomaly('fast_refresh_error')
                 self._disable_fast_mode(error)
                 return False
         return self._refresh_ordinary()
@@ -1671,6 +1716,7 @@ class BookmarkBot:
                 self.log(self.timings.summary())
             except Exception as error:
                 self.log("[!] 耗时统计保存失败: %s" % error)
+            self.finish_diagnostics()
 
     def _run(self):
         self.log("=" * 60)
@@ -1742,12 +1788,12 @@ class BookmarkBot:
                         self._disable_fast_mode(error)
                     continue
                 except Exception as e:
+                    self.log("[X] %s未完成: %s" % (stage, e))
+                    self.save_anomaly(incident)
                     if self._fast is not None:
                         self._disable_fast_mode(e)
                         # 快速流程回退后，仍给恢复或普通扫描一次独立的完整重扫机会。
                         scan_retries = 0
-                    self.log("[X] %s未完成: %s" % (stage, e))
-                    self.save_anomaly(incident)
                     scan_retries += 1
                     if scan_retries > 1:
                         self.end_reason = "恢复重扫后仍无法完成商品扫描"
@@ -1762,6 +1808,7 @@ class BookmarkBot:
                 finally:
                     self._scroll_offset = 0
                 scan_retries = 0
+                self._diagnostic_recovered()
                 self.timings.end_round(self.stats, scanned=True)
                 self._reset_network_recovery()
                 # 重新开启后，必须完成新的一刷及其全部商品扫描，才重置连续失败数。
@@ -1850,6 +1897,7 @@ class BookmarkBot:
                 tracker = self._pending_refresh or self._fast
                 if tracker is not None and tracker.pending is not None:
                     self.log("[!] 已发送刷新确认，但结束前未能确认天空石消耗；这一次刷新暂未计入统计")
+                    self.save_anomaly('refresh_unconfirmed')
                 self.settlement()
             finally:
                 self._close_capture()

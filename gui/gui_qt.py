@@ -2210,6 +2210,9 @@ class App(QtWidgets.QMainWindow):
                 except Exception as error:
                     self._log("[!] 截图接口释放失败: %s" % error)
             stats = bot.stats.as_dict() if bot is not None and hasattr(bot, "stats") else None
+            finalize = getattr(bot, 'finish_diagnostics', None)
+            if callable(finalize):
+                finalize(status, reason)
             if session is not None:
                 session.finish(stats, status, reason)
             if stats and not dry_run:
