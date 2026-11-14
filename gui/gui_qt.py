@@ -1122,7 +1122,7 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addWidget(s2)
         self.var_fast_mode = QtWidgets.QCheckBox("启用快速刷取（MuMu）")
         self.var_fast_mode.setChecked(self.fast_mode_result)
-        self.var_fast_mode.setToolTip("优先使用 MuMu 快速截图和提前识别；不可用时自动回退普通模式。下次刷取生效。")
+        self.var_fast_mode.setToolTip("优先使用 MuMu 原生截图和提前识别；截图接口不可用时尝试 ADB 截图，游戏响应慢时继续等待。下次刷取生效。")
         lay.addWidget(self.var_fast_mode)
         self.var_auto_compact = QtWidgets.QCheckBox("开始刷取后自动切换到简洁模式")
         self.var_auto_compact.setChecked(self.auto_compact_result)
