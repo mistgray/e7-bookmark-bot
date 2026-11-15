@@ -257,6 +257,11 @@ class CaptureCompatibilityTests(unittest.TestCase):
 
     def test_network_result_delayed_twenty_seconds_keeps_native_capture(self):
         self.assertTrue(self.fast.activate())
+        # 本项检查慢响应不切换截图后端；行位置的短间隔稳定性由其他用例覆盖。
+        def observe_pause(seconds):
+            self.bot._check_stop()
+            self.clock += max(seconds, .5)
+        self.bot._pause.side_effect = observe_pause
         old = self.top.copy()
         old.paste(self.top.crop((550, 385, 650, 480)), (550, 95))
         old.paste(self.top.crop((550, 530, 650, 625)), (550, 240))

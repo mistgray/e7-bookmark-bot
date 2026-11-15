@@ -240,10 +240,10 @@ class FastFlowTests(unittest.TestCase):
         self.fast.observe_refresh()
         self.assertEqual(self.bot.stats.refreshes,0)
 
-    def test_native_loss_defers_confirmation_until_regular_recovery(self):
+    def test_explicit_mode_shutdown_preserves_refresh_for_recovery_confirmation(self):
         self.fast.pending={'paid':True,'before':13050}
         self.dev.fast_capture_active=False
-        self.bot._disable_fast_mode('test disconnect')
+        self.bot._disable_fast_mode('test explicit shutdown')
         self.assertIsNone(self.bot._fast)
         self.assertEqual(self.bot.stats.refreshes,0)
         self.assertIsNone(self.bot.v.img)
@@ -254,20 +254,20 @@ class FastFlowTests(unittest.TestCase):
         self.assertEqual(self.bot.stats.refreshes,1)
         self.dev.tap.assert_not_called()
 
-    def test_refresh_fallback_invalidates_position_before_regular_top_scan(self):
+    def test_fast_flow_error_invalidates_frame_before_page_recovery(self):
         self.bot.v.set_frame(self.top)
         self.fast.can_paid_refresh=Mock(return_value=True)
-        self.fast.refresh=Mock(side_effect=FastFlowError('native failed during refresh'))
+        self.fast.refresh=Mock(side_effect=FastFlowError('refresh result not confirmed'))
         self.assertFalse(self.bot.refresh())
         self.assertIsNone(self.bot._fast)
         self.assertIsNone(self.bot.v.img)
         self.assertIsNone(self.bot._last_region)
         self.dev.tap.assert_not_called()
 
-    def test_no_confirmed_debit_prevents_another_refresh_on_fallback(self):
+    def test_explicit_mode_shutdown_blocks_refresh_until_pending_result_is_confirmed(self):
         self.fast.pending={'paid':True,'before':13060}
         self.dev.fast_capture_active=False
-        self.bot._disable_fast_mode('test disconnect')
+        self.bot._disable_fast_mode('test explicit shutdown')
         self.assertIs(self.bot._pending_refresh,self.fast)
         self.assertFalse(self.bot.refresh())
         self.assertEqual(self.bot.stats.refreshes,0)

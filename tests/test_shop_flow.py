@@ -6,9 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance
 
-from bot.bot import BookmarkBot, BotStopped, ScanIncomplete, SHOP_MARKS, BUY_POPUP, REFRESH_POPUP
+from bot.bot import BookmarkBot, BotStopped, ScanIncomplete, Stats, SHOP_MARKS, BUY_POPUP, REFRESH_POPUP
 from bot.vision import rgb
 
 
@@ -52,6 +53,31 @@ class ShopFlowTests(unittest.TestCase):
         self.bot.save_anomaly = Mock()
         self.bot.settlement = Mock()
         self.bot.refresh = Mock(side_effect=AssertionError("extra refresh after target"))
+
+    def test_ordinary_free_and_paid_refresh_count_separately(self):
+        for paid in (False, True):
+            with self.subTest(paid=paid):
+                self.bot.stats = Stats()
+                self.bot._last_region = np.zeros((2, 2), dtype=np.int16)
+                captures = [0]
+
+                def snap():
+                    captures[0] += 1
+                    if not paid or captures[0] > 1:
+                        self.bot._last_region = np.full((2, 2), 10, dtype=np.int16)
+                    return True
+
+                with patch.object(self.bot, 'in_shop', return_value=True), \
+                     patch.object(self.bot, '_digest_settled', return_value=True), \
+                     patch.object(self.bot, 'snap', side_effect=snap), \
+                     patch.object(self.bot, 'tap', return_value=True) as taps, \
+                     patch.object(self.bot.v, 'cmp', side_effect=lambda name: paid and captures[0] == 1):
+                    self.assertTrue(self.bot.refresh())
+                self.assertEqual(self.bot.stats.refreshes, 1)
+                self.assertEqual(self.bot.stats.spent_diamond, 3 if paid else 0)
+                confirmations = [call for call in taps.call_args_list
+                                 if call.args[0] == '商店_刷新弹窗_确认']
+                self.assertEqual(len(confirmations), 1 if paid else 0)
 
     def test_popup_is_cancelled_before_recovery_returns_ready(self):
         for mark, cancel in ((BUY_POPUP, "商店_购买弹窗_取消"),

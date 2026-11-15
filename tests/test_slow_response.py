@@ -33,7 +33,8 @@ class SlowResponseTests(unittest.TestCase):
         self.clock = 0.
         def pause(seconds):
             self.bot._check_stop()
-            self.clock += seconds
+            # 核对秒级结果与截止时间，用半秒代表性观测替代数百张相同画面。
+            self.clock += max(seconds, .5)
         self.bot._pause = Mock(side_effect=pause)
         timer = patch('bot.fast_shop.time.monotonic', side_effect=lambda:self.clock)
         timer.start()
@@ -78,7 +79,7 @@ class SlowResponseTests(unittest.TestCase):
     def test_stop_during_extended_refresh_observation_preserves_pending(self):
         self.fast.reader.read = Mock(return_value=13050)
         def pause(seconds):
-            self.clock += seconds
+            self.clock += max(seconds, .5)
             if self.clock >= 10:
                 self.bot.request_stop()
             self.bot._check_stop()
