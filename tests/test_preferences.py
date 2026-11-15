@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtWidgets
@@ -54,14 +54,11 @@ class PreferenceTests(unittest.TestCase):
         try:
             self.assertTrue(dialog.var_auto_compact.isChecked())
             self.assertFalse(dialog.var_start_compact.isChecked())
-            self.assertTrue(dialog.var_fast_mode.isChecked())
             dialog.var_auto_compact.setChecked(False)
             dialog.var_start_compact.setChecked(True)
-            dialog.var_fast_mode.setChecked(False)
             dialog._save()
             self.assertFalse(dialog.auto_compact_result)
             self.assertTrue(dialog.start_compact_result)
-            self.assertFalse(dialog.fast_mode_result)
             self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
         finally:
             dialog.close()
@@ -81,7 +78,6 @@ class PreferenceTests(unittest.TestCase):
 
     def test_saved_settings_preserve_other_config_and_apply_next_launch(self):
         class SavedSettings:
-            fast_mode_result = True
             mumu_dir_result = "selected-path"
             auto_compact_result = False
             start_compact_result = True
@@ -95,14 +91,14 @@ class PreferenceTests(unittest.TestCase):
         win = gui.App(selftest=True)
         saved = []
         try:
-            win._cfg = {"onboarded": True, "custom_option": 7}
+            win._cfg = {"onboarded": True, "custom_option": 7, "fast_mode": False}
             with patch.object(gui, "SettingsDialog", SavedSettings), \
                  patch.object(gui, "save_config", lambda cfg: saved.append(dict(cfg))):
                 win._open_settings()
             self.assertEqual(saved[0]["custom_option"], 7)
             self.assertTrue(saved[0]["start_compact"])
             self.assertFalse(saved[0]["auto_compact"])
-            self.assertTrue(saved[0]["fast_mode"])
+            self.assertFalse(saved[0]["fast_mode"])
             self.assertFalse(win._compact)
         finally:
             self._close(win)
@@ -134,6 +130,52 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(saved[0]["custom_option"], 7)
             self.assertEqual(saved[0]["mumu_dir"], "guide-path")
             self.assertTrue(win._compact)
+        finally:
+            self._close(win)
+
+    def test_start_confirmation_applies_and_remembers_the_selected_mode(self):
+        for initial in (True, False):
+            with self.subTest(initial=initial):
+                win = gui.App(selftest=True)
+                win._cfg = {"onboarded": True, "custom_option": 7, "fast_mode": initial}
+                win._env_ok = True
+                win._spawn = Mock()
+                saved = []
+
+                def confirm(dialog):
+                    self.assertEqual(dialog.fast_mode_result, initial)
+                    dialog.var_fast_mode.setChecked(not initial)
+                    return QtWidgets.QDialog.Accepted
+
+                try:
+                    with patch.object(gui.ConfirmDialog, 'exec', confirm), \
+                         patch.object(gui, 'save_config', lambda cfg:saved.append(dict(cfg))):
+                        win._start_run(100)
+                    self.assertEqual(win._cfg['fast_mode'], not initial)
+                    self.assertEqual(saved[0]['fast_mode'], not initial)
+                    self.assertEqual(saved[0]['custom_option'], 7)
+                    win._spawn.assert_called_once_with(100, dry_run=False)
+                finally:
+                    self._close(win)
+
+    def test_cancelled_start_does_not_save_mode_or_start_a_worker(self):
+        win = gui.App(selftest=True)
+        before = {"onboarded": True, "fast_mode": True, "custom_option": 7}
+        win._cfg = dict(before)
+        win._env_ok = True
+        win._spawn = Mock()
+
+        def cancel(dialog):
+            dialog.var_fast_mode.setChecked(False)
+            return QtWidgets.QDialog.Rejected
+
+        try:
+            with patch.object(gui.ConfirmDialog, 'exec', cancel), \
+                 patch.object(gui, 'save_config') as save:
+                win._start_run(100)
+            self.assertEqual(win._cfg, before)
+            save.assert_not_called()
+            win._spawn.assert_not_called()
         finally:
             self._close(win)
 

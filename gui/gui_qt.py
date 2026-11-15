@@ -98,6 +98,7 @@ HOVER_HELP = {
     "进度": "<qt>计入付费与免费刷新；达到目标后会扫描最后一次刷出的列表。</qt>",
     "启动简洁": "<qt>下次启动时显示待机小窗，不自动刷取；首次引导优先，可随时展开。</qt>",
     "自动简洁": "<qt>开始刷取时自动切到小窗；识别自检不切换。</qt>",
+    "快速刷取": "<qt>默认开启，提前识别以减少等待。游戏响应慢时会继续等待与核对；关闭后使用普通模式，适合兼容排查。</qt>",
     "友情点数": "<qt>用更常见的友情点数检查识图与弹窗流程：点击购买、弹窗出现后取消，成功后计数，不实际购买。</qt>",
     "运势百分比": "<qt>在运行界面的运势称号旁显示百分位，越高越欧；不是下一刷的出货率，不改变评价。</qt>",
     "识别自检": "<qt>进入秘密商店并检查当前画面的书签、奖牌和购买按钮，将结果写入日志；不购买、不刷新，进入商店时可能点击导航。</qt>",
@@ -517,7 +518,7 @@ class ConfirmDialog(QtWidgets.QDialog):
     (确认接 accept() / 取消接 reject(), 以 exec() 返回值判断 ——
      不要再走自定义 result 属性, 那样确认会被 accept() 抢先关闭而读不到)"""
 
-    def __init__(self, parent, count):
+    def __init__(self, parent, count, fast_mode=True):
         super().__init__(parent)
         self.setWindowTitle("确认开始")
         self.setFixedWidth(500)
@@ -528,39 +529,111 @@ class ConfirmDialog(QtWidgets.QDialog):
         md_exp = n * EXP_MEDAL / 100.0
 
         def fmt(v):
-            return ("%.0f" % v) if v >= 50 else ("%.1f" % v)
+            return format(v, ",.2f").rstrip("0").rstrip(".")
+
+        def label(text, size=13, color=C_TEXT, weight=400):
+            item = QtWidgets.QLabel(text)
+            item.setStyleSheet("font-size:%dpx; color:%s; font-weight:%d;" %
+                              (size, color, weight))
+            return item
+
+        def divider():
+            line = QtWidgets.QFrame()
+            line.setFixedHeight(1)
+            line.setStyleSheet("background:#EDF0F5;")
+            return line
 
         lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 20)
-        lay.setSpacing(12)
-        head = QtWidgets.QLabel("确认开始?")
-        head.setStyleSheet("font-size:20px; font-weight:600; color:#1A1F2B;")
-        lay.addWidget(head)
-        for line in ("将刷取 %d 次" % n,
-                     "预计消耗: 天空石 %d · 金币期望约 %s" % (n * 3, format(gold_exp, ",")),
-                     "预期获取: 誓约书签约 %s 抽(%s 个) · 神秘奖牌约 %s 抽(%s 个)"
-                     % (fmt(bk_exp), fmt(bk_exp * PER_BOOKMARK),
-                        fmt(md_exp), fmt(md_exp * PER_MEDAL))):
-            body = QtWidgets.QLabel(line)
-            body.setStyleSheet("font-size:13px; color:#7C8494;")
-            body.setWordWrap(True)
-            lay.addWidget(body)
-        lay.addSpacing(8)
+        lay.setContentsMargins(28, 24, 28, 22)
+        lay.setSpacing(0)
+        lay.addWidget(label("准备开始刷取", 21, "#1A1F2B", 600))
+        lay.addSpacing(20)
+        summary = QtWidgets.QHBoxLayout()
+        summary.setSpacing(20)
+        count_col = QtWidgets.QVBoxLayout()
+        count_col.setSpacing(5)
+        count_col.addWidget(label("刷取次数", 12, C_DIM))
+        count_col.addWidget(label('%s <span style="font-size:14px; font-weight:400;">次</span>' %
+                                  format(n, ","), 32, C_TEXT, 600))
+        summary.addLayout(count_col)
+        summary.addStretch()
+        costs = QtWidgets.QGridLayout()
+        costs.setVerticalSpacing(10)
+        costs.setHorizontalSpacing(18)
+        for index, (title, value, icon, color, tip) in enumerate((
+                ("天空石上限", format(n * 3, ","), "gem.png", C_ACCENT,
+                 "每次付费刷新消耗 3 天空石，免费刷新不消耗天空石。"),
+                ("金币预计", format(gold_exp, ","), "gold.png", C_TEXT,
+                 "按书签和奖牌的理论出现率及购买单价估算。"))):
+            key = QtWidgets.QHBoxLayout()
+            key.setSpacing(6)
+            image = item_icon(icon, 18, self)
+            if image is not None:
+                key.addWidget(image)
+            key_label = label(title, 12, C_DIM)
+            key_label.setToolTip(tip)
+            key.addWidget(key_label)
+            costs.addLayout(key, index, 0)
+            amount = label(value, 17, color, 600)
+            amount.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+            costs.addWidget(amount, index, 1)
+        summary.addLayout(costs)
+        lay.addLayout(summary)
+        lay.addSpacing(20)
+        lay.addWidget(divider())
+        lay.addSpacing(16)
+        lay.addWidget(label("预期获取", 13, "#3A4150", 600))
+        lay.addSpacing(12)
+        targets = QtWidgets.QHBoxLayout()
+        targets.setSpacing(28)
+        for title, draws, units, icon in (("誓约书签", bk_exp, bk_exp * PER_BOOKMARK, "bookmark.png"),
+                                         ("神秘奖牌", md_exp, md_exp * PER_MEDAL, "medal.png")):
+            target = QtWidgets.QHBoxLayout()
+            target.setSpacing(9)
+            image = item_icon(icon, 26, self)
+            if image is not None:
+                target.addWidget(image)
+            column = QtWidgets.QVBoxLayout()
+            column.setSpacing(4)
+            column.addWidget(label(title, 12, C_DIM))
+            column.addWidget(label("%s 抽 · %s 个" % (fmt(draws), fmt(units)), 15, C_TEXT, 600))
+            target.addLayout(column)
+            target.addStretch()
+            targets.addLayout(target, 1)
+        lay.addLayout(targets)
+        lay.addSpacing(12)
+        lay.addWidget(label("金币与产出为期望值，实际随刷取结果变化。", 11, C_DIM))
+        lay.addSpacing(16)
+        lay.addWidget(divider())
+        lay.addSpacing(16)
+        self.var_fast_mode = QtWidgets.QCheckBox("快速刷取")
+        self.var_fast_mode.setChecked(bool(fast_mode))
+        self.var_fast_mode.setToolTip(HOVER_HELP["快速刷取"])
+        self.var_fast_mode.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
+        lay.addWidget(self.var_fast_mode)
+        lay.addSpacing(24)
         row = QtWidgets.QHBoxLayout()
+        row.setSpacing(10)
         row.addStretch(1)
         b_cancel = FeedbackButton("取消")
         b_cancel.setObjectName("flat")
-        b_cancel.setFixedSize(120, 36)
+        b_cancel.setFixedSize(100, 40)
+        b_cancel.setAutoDefault(False)
         b_cancel.setCursor(QtCore.Qt.PointingHandCursor)
         b_cancel.clicked.connect(self.reject)
-        b_ok = FeedbackButton("确认开始")
+        b_ok = FeedbackButton("开始刷取")
         b_ok.setObjectName("accent")
-        b_ok.setFixedSize(140, 36)
+        b_ok.setFixedSize(136, 40)
+        b_ok.setDefault(True)
         b_ok.setCursor(QtCore.Qt.PointingHandCursor)
         b_ok.clicked.connect(self.accept)
         row.addWidget(b_cancel)
         row.addWidget(b_ok)
         lay.addLayout(row)
+
+    @property
+    def fast_mode_result(self):
+        return self.var_fast_mode.isChecked()
 
 
 def history_time(value):
@@ -1080,7 +1153,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mumu_dir_result = cfg.get("mumu_dir", "")
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
-        self.fast_mode_result = bool(cfg.get("fast_mode", True))
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 16)
         lay.setSpacing(10)
@@ -1120,10 +1192,6 @@ class SettingsDialog(QtWidgets.QDialog):
         s2 = QtWidgets.QLabel("运行")
         s2.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s2)
-        self.var_fast_mode = QtWidgets.QCheckBox("启用快速刷取（MuMu）")
-        self.var_fast_mode.setChecked(self.fast_mode_result)
-        self.var_fast_mode.setToolTip("优先使用 MuMu 原生截图和提前识别；截图接口不可用时尝试 ADB 截图，游戏响应慢时继续等待。下次刷取生效。")
-        lay.addWidget(self.var_fast_mode)
         self.var_auto_compact = QtWidgets.QCheckBox("开始刷取后自动切换到简洁模式")
         self.var_auto_compact.setChecked(self.auto_compact_result)
         self.var_auto_compact.setToolTip(HOVER_HELP["自动简洁"])
@@ -1215,7 +1283,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mumu_dir_result = self.ent_mumu.text().strip()
         self.auto_compact_result = self.var_auto_compact.isChecked()
         self.start_compact_result = self.var_start_compact.isChecked()
-        self.fast_mode_result = self.var_fast_mode.isChecked()
         self.accept()
 
 
@@ -1792,11 +1859,9 @@ class App(QtWidgets.QMainWindow):
             self._cfg["mumu_dir"] = dlg.mumu_dir_result
             self._cfg["auto_compact"] = dlg.auto_compact_result
             self._cfg["start_compact"] = dlg.start_compact_result
-            self._cfg["fast_mode"] = dlg.fast_mode_result
             save_config(self._cfg)
-            self._append_log("[ok] 设置已保存: mumu_dir=%s · 快速刷取=%s · 自动简洁=%s · 启动简洁=%s"
+            self._append_log("[ok] 设置已保存: mumu_dir=%s · 自动简洁=%s · 启动简洁=%s"
                              % (dlg.mumu_dir_result or "自动搜索",
-                                "开" if dlg.fast_mode_result else "关",
                                 "开" if dlg.auto_compact_result else "关",
                                 "开" if dlg.start_compact_result else "关"))
 
@@ -2095,9 +2160,15 @@ class App(QtWidgets.QMainWindow):
     def _start_run(self, count):
         if not self._env_ok:
             self._append_log("[!] 提醒: 模拟器/游戏未就绪, 将尝试自行启动 (可能需要 1~4 分钟)")
-        if not ConfirmDialog(self, count).exec():
+        dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)))
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
             self._append_log("[ ] 已取消")
             return
+        self._cfg["fast_mode"] = dialog.fast_mode_result
+        try:
+            save_config(self._cfg)
+        except OSError as error:
+            self._append_log("[!] 本次选项已应用，但未能保存到设置: %s" % error)
         self._spawn(count, dry_run=False)
 
     def _start_dry(self):
@@ -2430,12 +2501,14 @@ def selftest():
     assert win.btn_history.accessibleName() == "刷取历史", "历史入口缺失"
     settings = SettingsDialog(win, {"start_compact": True, "auto_compact": False})
     assert settings.var_start_compact.isChecked() and not settings.var_auto_compact.isChecked()
-    assert settings.var_fast_mode.isChecked(), "快刷应默认开启"
-    settings.var_fast_mode.setChecked(False)
     settings._save()
-    assert not settings.fast_mode_result, "快刷设置未保存"
+    confirm = ConfirmDialog(win, 100)
+    assert confirm.fast_mode_result, "快速刷取应默认开启"
+    confirm.var_fast_mode.setChecked(False)
+    assert not confirm.fast_mode_result, "开始确认未读取快速刷取选择"
+    confirm.close()
     from bot.fast_vision import load_assets
-    assert load_assets().button.shape == (33, 160), "快刷资源缺失"
+    assert load_assets().button.shape == (33, 160), "快速刷取资源缺失"
     assert not settings.btn_clear_logs.isEnabled(), "自检模式不应清理真实日志"
     settings.close()
     win._cfg["start_compact"] = True
