@@ -13,7 +13,7 @@
 ## 开发与验证
 
 - 已确认方案内继续推进；发现实质范围变化、真实数据含义不明或证据冲突时，说明影响并核对。
-- 快速主流程、普通模式兼容应急及慢响应处理的维护方向见[运行恢复方案](docs/resilience-plan.md)；区分待实施目标与现行行为。
+- 快速主流程、普通模式兼容应急及慢响应处理以[行为说明](docs/behavior.md)为准；阶段取舍与验收范围见[恢复方案归档](docs/archive/resilience-plan.md)。
 - GUI 与命令行共用 `bot/`；优先在共享核心处理业务行为，避免两套实现分叉。
 - 维护环境使用项目 `.venv`，依赖版本统一在 `requirements.txt`。不要为文档或目录整理顺手升级依赖、修改算法。
 - 一键测试：`powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test.ps1`。

@@ -313,6 +313,48 @@ class ShopFlowTests(unittest.TestCase):
         self.assertEqual(self.bot.stats.ref_count, 0)
         self.bot._persist_stats.assert_not_called()
 
+    def _prepare_reference_cancel(self, failure=None):
+        popup = self.shop.copy()
+        self._paint(popup, BUY_POPUP)
+        self.bot._persist_stats = Mock()
+        self.bot._locate_button = Mock(return_value=(1180, 180))
+        self.bot._button_available = Mock(return_value=True)
+
+        def opened(*args, **kwargs):
+            self.frame = popup
+            self.bot.v.set_frame(popup)
+            return True
+
+        def tap(x, y, **kwargs):
+            if (x, y) == self.bot.p['xy']['商店_购买弹窗_取消']:
+                if failure == 'send':
+                    return False
+                self.frame = popup if failure == 'popup' else self.shop
+            return True
+
+        self.bot.wait_for = Mock(side_effect=opened)
+        self.dev.tap.side_effect = tap
+        self.dev.screenshot = Mock(side_effect=lambda:None if failure == 'capture' else self.frame)
+
+    def test_reference_cancel_reads_fresh_shop_before_counting_last_row(self):
+        self._prepare_reference_cancel()
+        self.bot._ref_validate((606, 575))
+        self.assertTrue(self.bot.shop_ready())
+        self.assertEqual(self.bot.stats.ref_count, 1)
+        self.assertEqual(self.bot.stats.spent_gold, 0)
+        self.dev.screenshot.assert_called_once()
+        self.bot._persist_stats.assert_called_once_with()
+
+    def test_reference_cancel_failures_do_not_count_validation(self):
+        for failure in ('send', 'capture', 'popup'):
+            with self.subTest(failure=failure):
+                self._prepare_reference_cancel(failure)
+                self.bot._ref_validate((606, 575))
+                self.assertEqual(self.bot.stats.ref_count, 0)
+                self.bot._persist_stats.assert_not_called()
+                if failure == 'capture':
+                    self.assertIsNone(self.bot.v.img)
+
 
 if __name__ == "__main__":
     unittest.main()

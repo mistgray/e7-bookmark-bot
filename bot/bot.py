@@ -312,7 +312,7 @@ class BookmarkBot:
         fast = self._fast
         # 流程失败与截图来源无关；先恢复界面，再以可用的新图重开快速流程。
         network_restart = isinstance(reason, NetworkRestart)
-        retryable = network_restart or isinstance(reason, FastFlowError)
+        retryable = network_restart or isinstance(reason, (FastFlowError, ScanIncomplete))
         if not network_restart:
             self._fast_failures += 1
         self._fast_resume_pending = retryable and not self._fast_blocked
@@ -1415,12 +1415,17 @@ class BookmarkBot:
         time.sleep(0.4)
         if not self.dev.tap(*self.p["xy"]["商店_购买弹窗_取消"]):
             self._check_stop()
+            self.log("[ref] 友情点数 %s: 取消指令未完成，交回页面恢复" % row)
+            return
+        rand_sleep(0.3, 0.6)
+        if not self.snap() or not self.shop_ready():
+            self.log("[ref] 友情点数 %s: 取消后商店画面尚未确认，交回页面恢复" % row)
+            return
         self.stats.ref_count += 1
         self.stats.ref_rows.append(row)
         self._persist_stats()
         self.log("[ref] 友情点数 %s → 购买→取消 ✓ (累计 %d)" %
                  (row, self.stats.ref_count))
-        rand_sleep(0.3, 0.6)
 
     @measured("stages", "purchase")
     def _buy(self, name, icon_pos, button_pos, region):

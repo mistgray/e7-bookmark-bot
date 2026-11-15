@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from bot.bot import BookmarkBot, BotStopped
+from bot.bot import BookmarkBot, BotStopped, ScanIncomplete
 from bot.fast_shop import FastShop, FastFlowError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,17 @@ class FastResumeTests(unittest.TestCase):
         self.bot._disable_fast_mode(ValueError('invalid assets'))
         self.assertTrue(self.bot._fast_blocked)
         self.assertFalse(self.bot._fast_resume_pending)
+
+    def test_shared_scan_incomplete_can_reopen_fast_after_fresh_shop_check(self):
+        self.bot._disable_fast_mode(ScanIncomplete('shop not ready after last row'))
+        self.assertFalse(self.bot._fast_blocked)
+        self.assertTrue(self.bot._fast_resume_pending)
+        self.assertIsNone(self.bot.v.img)
+        self.dev.screenshot = Mock(return_value=self.shop)
+        self.assertTrue(self.bot.snap())
+        self.bot._resume_fast_mode()
+        self.assertIsNotNone(self.bot._fast)
+        self.dev.start_fast_capture.assert_called_once_with(retry=True)
 
     def test_stopping_before_reopening_sends_no_capture_request(self):
         self.bot._fast_resume_pending = True
