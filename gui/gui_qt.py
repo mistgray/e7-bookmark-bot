@@ -55,6 +55,7 @@ from bot.device import Device, GAME_PKG
 from bot.luck import luck, luck_single, fmt_pct
 from bot.records import APP_VERSION, open_store
 from bot.history import record_evaluation, record_stats, record_status
+from bot.items import FRIEND_TARGET, FRIEND_AMOUNT, FRIEND_PRICE
 _selftest_log("Bot imports ready")
 
 APP_TITLE = "e7 刷书签助手"
@@ -99,7 +100,8 @@ HOVER_HELP = {
     "启动简洁": "<qt>下次启动时显示待机小窗，不自动刷取；首次引导优先，可随时展开。</qt>",
     "自动简洁": "<qt>开始刷取时自动切到小窗；识别自检不切换。</qt>",
     "快速刷取": "<qt>默认开启，提前识别以减少等待。游戏响应慢时会继续等待与核对；关闭后使用普通模式，适合兼容排查。</qt>",
-    "友情点数": "<qt>用更常见的友情点数检查识图与弹窗流程：点击购买、弹窗出现后取消，成功后计数，不实际购买。</qt>",
+    "友情点数": "<qt>用更常见的友情点数检查识图与弹窗流程：点击购买、弹窗出现后取消，成功后计数，不实际购买。开启购买友情点数时，本局跳过这项调试验证。</qt>",
+    "购买友情点数": "<qt>同时购买商店中的友情点数，每份 50 点、18,000 金币。额外金币不含在上方预计中；单独统计获得数量，不参与运势评价。</qt>",
     "运势百分比": "<qt>在运行界面的运势称号旁显示百分位，越高越欧；不是下一刷的出货率，不改变评价。</qt>",
     "识别自检": "<qt>进入秘密商店并检查当前画面的书签、奖牌和购买按钮，将结果写入日志；不购买、不刷新，进入商店时可能点击导航。</qt>",
 }
@@ -518,7 +520,7 @@ class ConfirmDialog(QtWidgets.QDialog):
     (确认接 accept() / 取消接 reject(), 以 exec() 返回值判断 ——
      不要再走自定义 result 属性, 那样确认会被 accept() 抢先关闭而读不到)"""
 
-    def __init__(self, parent, count, fast_mode=True):
+    def __init__(self, parent, count, fast_mode=True, buy_friend=False):
         super().__init__(parent)
         self.setWindowTitle("确认开始")
         self.setFixedWidth(500)
@@ -602,7 +604,7 @@ class ConfirmDialog(QtWidgets.QDialog):
             targets.addLayout(target, 1)
         lay.addLayout(targets)
         lay.addSpacing(12)
-        lay.addWidget(label("金币与产出为期望值，实际随刷取结果变化。", 11, C_DIM))
+        lay.addWidget(label("金币与产出为书签、奖牌的期望值，实际随刷取结果变化。", 11, C_DIM))
         lay.addSpacing(16)
         lay.addWidget(divider())
         lay.addSpacing(16)
@@ -611,6 +613,18 @@ class ConfirmDialog(QtWidgets.QDialog):
         self.var_fast_mode.setToolTip(HOVER_HELP["快速刷取"])
         self.var_fast_mode.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
         lay.addWidget(self.var_fast_mode)
+        lay.addSpacing(12)
+        friend_row = QtWidgets.QHBoxLayout()
+        self.var_buy_friend = QtWidgets.QCheckBox("购买友情点数")
+        self.var_buy_friend.setChecked(bool(buy_friend))
+        self.var_buy_friend.setToolTip(HOVER_HELP["购买友情点数"])
+        self.var_buy_friend.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
+        friend_row.addWidget(self.var_buy_friend)
+        friend_row.addStretch()
+        price = label("额外 %s 金币 / %d 点" % (format(FRIEND_PRICE, ","), FRIEND_AMOUNT), 12, C_DIM)
+        price.setToolTip(HOVER_HELP["购买友情点数"])
+        friend_row.addWidget(price)
+        lay.addLayout(friend_row)
         lay.addSpacing(24)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(10)
@@ -634,6 +648,10 @@ class ConfirmDialog(QtWidgets.QDialog):
     @property
     def fast_mode_result(self):
         return self.var_fast_mode.isChecked()
+
+    @property
+    def buy_friend_result(self):
+        return self.var_buy_friend.isChecked()
 
 
 def history_time(value):
@@ -736,6 +754,10 @@ class SettlementPanel(QtWidgets.QWidget):
         result.set_extreme(rt["tier"] if rt["rated"] else "")
         if history:
             result.setToolTip("当时保存的运势评价" if saved else "未保存原始评价，按当前算法计算")
+        friendship = s.get("found", {}).get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
+        if s.get("buy_friend") or friendship:
+            lay.addSpacing(6)
+            row("友情点数", "%s 点" % format(friendship, ","), C_OK)
         lay.addSpacing(6)
         row("模拟天空石消耗" if simulated and not history else "天空石消耗", format(s.get("spent_diamond", 0), ","))
         row("模拟金币消耗" if simulated and not history else "金币消耗", format(s.get("spent_gold", 0), ","))
@@ -1575,6 +1597,10 @@ class App(QtWidgets.QMainWindow):
         self.lbl_md_sub.setText("0 个 · 期望 1%")
         self.lbl_cost_sub.setText("金币 0")
         self.lbl_prog_sub.setText("0.0 分钟")
+        self.lbl_friend = QtWidgets.QLabel()
+        self.lbl_friend.setStyleSheet("font-size:13px; color:#39865A;")
+        self.lbl_friend.hide()
+        stats_layout.addWidget(self.lbl_friend)
 
         # ---- 主体: 左控制 / 右日志 (日志填满剩余宽度, 不留空) ----
         body = QtWidgets.QHBoxLayout()
@@ -1816,6 +1842,10 @@ class App(QtWidgets.QMainWindow):
         self.lbl_c_gold = _c_row("gold.png", "金币")
         self.lbl_c_md = _c_row("medal.png", "奖牌")
         self.lbl_c_bk = _c_row("bookmark.png", "书签")
+        self.lbl_c_friend = QtWidgets.QLabel()
+        self.lbl_c_friend.setStyleSheet("font-size:12px; color:#39865A;")
+        self.lbl_c_friend.hide()
+        rv.addWidget(self.lbl_c_friend)
         row_luck = QtWidgets.QHBoxLayout()
         row_luck.setSpacing(5)
         kl_luck = QtWidgets.QLabel("运势")
@@ -2160,11 +2190,13 @@ class App(QtWidgets.QMainWindow):
     def _start_run(self, count):
         if not self._env_ok:
             self._append_log("[!] 提醒: 模拟器/游戏未就绪, 将尝试自行启动 (可能需要 1~4 分钟)")
-        dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)))
+        dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)),
+                               buy_friend=bool(self._cfg.get("buy_friend", False)))
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             self._append_log("[ ] 已取消")
             return
         self._cfg["fast_mode"] = dialog.fast_mode_result
+        self._cfg["buy_friend"] = dialog.buy_friend_result
         try:
             save_config(self._cfg)
         except OSError as error:
@@ -2244,6 +2276,7 @@ class App(QtWidgets.QMainWindow):
             cfg = {"dry_run": dry_run,
                    "session": session,
                    "ref_enabled": self.var_ref.isChecked(),
+                   "buy_friend": bool(self._cfg.get("buy_friend", False)),
                    "fast_mode": bool(self._cfg.get("fast_mode", True)),
                    "max_refresh": max(1, count)}
             bot = BookmarkBot(dev, str(paths.points_file()), cfg=cfg, log=self._log,
@@ -2324,6 +2357,7 @@ class App(QtWidgets.QMainWindow):
             # worker 完成时可能已清空 self.bot, 用结算快照同步最后一帧显示。
             s = SimpleNamespace(refreshes=snapshot.get("refreshes", 0),
                                 found=snapshot.get("found", {}),
+                                buy_friend=snapshot.get("buy_friend", False),
                                 spent_gold=snapshot.get("spent_gold", 0),
                                 spent_diamond=snapshot.get("spent_diamond", 0),
                                 t0=time.time() - snapshot.get("minutes", 0) * 60)
@@ -2331,6 +2365,10 @@ class App(QtWidgets.QMainWindow):
         n = s.refreshes
         bk = s.found.get("mul_誓约书签", 0)
         md = s.found.get("mul_神秘奖牌", 0)
+        friendship = s.found.get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
+        for label in (self.lbl_friend, self.lbl_c_friend):
+            label.setText("友情点数  <b>%s 点</b>" % format(friendship, ","))
+            label.setVisible(bool(getattr(s, "buy_friend", False) or friendship))
         for current, previous, label in zip((bk, md), self._last_found, (self.lbl_bk, self.lbl_md)):
             if current > previous:
                 label.flash()
@@ -2418,7 +2456,9 @@ class App(QtWidgets.QMainWindow):
             self._append_log("运行结束: 刷 %d 次, 书签 %d 抽, 奖牌 %d 抽" %
                              (stats_dict.get("refreshes", 0),
                               stats_dict.get("found", {}).get("mul_誓约书签", 0),
-                              stats_dict.get("found", {}).get("mul_神秘奖牌", 0)))
+                              stats_dict.get("found", {}).get("mul_神秘奖牌", 0)) +
+                             (", 友情点数 %s 点" % format(stats_dict.get("found", {}).get(FRIEND_TARGET, 0) * FRIEND_AMOUNT, ",")
+                              if stats_dict.get("buy_friend") or stats_dict.get("found", {}).get(FRIEND_TARGET, 0) else ""))
         self._active_session = None
 
     def _show_env_hint(self, text):
@@ -2504,6 +2544,9 @@ def selftest():
     settings._save()
     confirm = ConfirmDialog(win, 100)
     assert confirm.fast_mode_result, "快速刷取应默认开启"
+    assert not confirm.buy_friend_result, "友情点数购买应默认关闭"
+    confirm.var_buy_friend.setChecked(True)
+    assert confirm.buy_friend_result, "开始确认未读取友情点数购买选择"
     confirm.var_fast_mode.setChecked(False)
     assert not confirm.fast_mode_result, "开始确认未读取快速刷取选择"
     confirm.close()

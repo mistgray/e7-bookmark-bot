@@ -15,7 +15,7 @@ from pathlib import Path
 from . import paths
 from .luck import luck, luck_single
 
-APP_VERSION = "v3.14.0"
+APP_VERSION = "v3.14.1"
 LUCK_VERSION = "sample-adjusted-binomial-v1"
 
 
@@ -159,7 +159,7 @@ class DataStore:
 
     def history_page(self, days=0, include_abnormal=False, limit=50, offset=0, include_simulation=False):
         """分页列表与累计读取同一快照；模拟开关同时决定累计范围。"""
-        from .history import evaluate
+        from .history import evaluate, friendship_points
         self.reconcile()
         date_filter = ""
         params = []
@@ -186,6 +186,8 @@ class DataStore:
                     "COALESCE(SUM(gold),0) AS gold,COALESCE(SUM(diamonds),0) AS diamonds,"
                     "COALESCE(SUM(minutes),0) AS minutes FROM runs WHERE " + base + " AND " + normal,
                     params).fetchone())
+                summary["friendship"] = sum(friendship_points(dict(row)) for row in self.connection.execute(
+                    "SELECT stats_json FROM runs WHERE " + base + " AND " + normal, params))
             finally:
                 self.connection.rollback()
         summary["evaluation"] = evaluate(summary["refreshes"], summary["bookmarks"], summary["medals"])
@@ -207,7 +209,7 @@ class DataStore:
             self.connection.execute("BEGIN")
             try:
                 records = [dict(row) for row in self.connection.execute(
-                    "SELECT id,started_at,mode,refreshes,bookmarks,medals,gold,diamonds,minutes,evaluation_json "
+                    "SELECT id,started_at,mode,refreshes,bookmarks,medals,gold,diamonds,minutes,evaluation_json,stats_json "
                     "FROM runs WHERE " + base + " ORDER BY julianday(started_at) DESC,id DESC", params)]
                 summary, trend = summarize(records, recent, self._partial_history_counts)
                 latest = trend[-1]["recent_sample"] if trend else recent_result((), recent, self._partial_history_counts)

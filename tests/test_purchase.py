@@ -12,6 +12,7 @@ from bot.bot import BookmarkBot, BotStopped, PurchaseUnconfirmed
 from bot.fast_vision import load_assets
 from bot.purchase import PurchaseEvidence
 from bot.records import DataStore
+from bot.items import FRIEND_TARGET
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = 'mul_神秘奖牌'
@@ -64,6 +65,28 @@ class PurchaseTests(unittest.TestCase):
         with self.assertRaises(PurchaseUnconfirmed):
             self.buy()
         self.assertEqual(self.bot.stats.found[NAME], 0)
+        self.assertEqual(self.bot.stats.spent_gold, 0)
+        self.bot._persist_stats.assert_not_called()
+        self.assertEqual(self.dev.tap.call_count, 2)
+
+    def test_friend_purchase_uses_shared_delivery_evidence_and_counts_gold_once(self):
+        self.sold = self.before.copy()
+        self.sold.paste(Image.fromarray(load_assets().count_zero).convert('RGB'), (1090, 280))
+        self.frame = self.sold
+        self.assertTrue(self.bot._buy(FRIEND_TARGET, (600, 280), (1180, 310), (540, 225, 670, 365)))
+        self.assertFalse(self.bot._observe_purchase())
+        self.assertEqual(self.bot.stats.found[FRIEND_TARGET], 1)
+        self.assertEqual(self.bot.stats.spent_gold, 18000)
+        self.bot._persist_stats.assert_called_once_with(purchase=FRIEND_TARGET)
+        self.assertEqual(self.dev.tap.call_count, 2)
+        self.assertIn('50 点', self.bot.log.call_args.args[0])
+
+    def test_unconfirmed_friend_purchase_never_counts_or_sends_payment_again(self):
+        self.frame = self.before
+        for attempt in range(2):
+            with self.assertRaises(PurchaseUnconfirmed):
+                self.bot._buy(FRIEND_TARGET, (600, 280), (1180, 310), (540, 225, 670, 365))
+        self.assertEqual(self.bot.stats.found.get(FRIEND_TARGET, 0), 0)
         self.assertEqual(self.bot.stats.spent_gold, 0)
         self.bot._persist_stats.assert_not_called()
         self.assertEqual(self.dev.tap.call_count, 2)

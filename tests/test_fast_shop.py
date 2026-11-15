@@ -12,6 +12,7 @@ from bot.bot import BookmarkBot,BotStopped
 from bot.fast_shop import FastShop,FastFlowError
 from bot.fast_vision import load_assets,SkyReader,TopGate,ViewportGate,TOP_REGIONS
 from bot.records import DataStore
+from bot.items import FRIEND_TARGET
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -107,6 +108,45 @@ class FastFlowTests(unittest.TestCase):
     def test_no_target_has_no_purchase_wait(self):
         self.fast.buy_slot(1,upper=True)
         self.bot._pause.assert_not_called();self.dev.tap.assert_not_called()
+
+    def test_friend_purchase_waits_and_relocates_before_using_shared_buy(self):
+        self.bot.cfg['targets'].append(FRIEND_TARGET)
+        self.bot._buy = Mock(return_value=True)
+        self.bot._ref_validate = Mock()
+        self.fast.buy_slot(2, upper=True)
+        self.assertGreaterEqual(self.clock, 1)
+        self.bot._buy.assert_called_once()
+        self.assertEqual(self.bot._buy.call_args.args[0], FRIEND_TARGET)
+        self.assertIn(2, self.fast.purchased)
+        self.bot._ref_validate.assert_not_called()
+
+    def test_friend_reference_waits_for_animation_and_uses_fresh_location(self):
+        self.bot.cfg['ref_enabled'] = True
+        self.bot._ref_validate = Mock()
+        self.fast.buy_slot(2, upper=True)
+        self.assertGreaterEqual(self.clock, 1)
+        self.bot._ref_validate.assert_called_once_with((600, 280))
+        self.dev.tap.assert_not_called()
+
+    def test_friend_reference_does_not_click_when_target_disappears_during_wait(self):
+        self.bot.cfg['ref_enabled'] = True
+        self.bot._ref_validate = Mock()
+        missing = self.top.copy()
+        missing.paste(self.top.crop((550, 385, 650, 480)), (550, 240))
+        self.dev.screenshot.side_effect = lambda: self.top.copy() if self.clock < 1 else missing.copy()
+        self.fast.buy_slot(2, upper=True)
+        self.bot._ref_validate.assert_not_called()
+        self.dev.tap.assert_not_called()
+
+    def test_sold_friend_reference_is_skipped_without_waiting_or_recovery(self):
+        self.bot.cfg['ref_enabled'] = True
+        self.bot._ref_validate = Mock()
+        sold = self.top.copy()
+        sold.paste(Image.fromarray(self.fast.assets.count_zero).convert('RGB'), (1090, 294))
+        self.dev.screenshot.return_value = sold
+        self.fast.buy_slot(2, upper=True)
+        self.bot._pause.assert_not_called()
+        self.bot._ref_validate.assert_not_called()
 
     def test_fast_scroll_uses_independent_gesture_and_waits_for_real_bottom(self):
         self.dev.swipe=Mock(return_value=True)

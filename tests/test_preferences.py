@@ -137,14 +137,17 @@ class PreferenceTests(unittest.TestCase):
         for initial in (True, False):
             with self.subTest(initial=initial):
                 win = gui.App(selftest=True)
-                win._cfg = {"onboarded": True, "custom_option": 7, "fast_mode": initial}
+                win._cfg = {"onboarded": True, "custom_option": 7, "fast_mode": initial,
+                            "buy_friend": not initial}
                 win._env_ok = True
                 win._spawn = Mock()
                 saved = []
 
                 def confirm(dialog):
                     self.assertEqual(dialog.fast_mode_result, initial)
+                    self.assertEqual(dialog.buy_friend_result, not initial)
                     dialog.var_fast_mode.setChecked(not initial)
+                    dialog.var_buy_friend.setChecked(initial)
                     return QtWidgets.QDialog.Accepted
 
                 try:
@@ -154,6 +157,7 @@ class PreferenceTests(unittest.TestCase):
                     self.assertEqual(win._cfg['fast_mode'], not initial)
                     self.assertEqual(saved[0]['fast_mode'], not initial)
                     self.assertEqual(saved[0]['custom_option'], 7)
+                    self.assertEqual(saved[0]['buy_friend'], initial)
                     win._spawn.assert_called_once_with(100, dry_run=False)
                 finally:
                     self._close(win)
@@ -166,7 +170,9 @@ class PreferenceTests(unittest.TestCase):
         win._spawn = Mock()
 
         def cancel(dialog):
+            self.assertFalse(dialog.buy_friend_result)
             dialog.var_fast_mode.setChecked(False)
+            dialog.var_buy_friend.setChecked(True)
             return QtWidgets.QDialog.Rejected
 
         try:

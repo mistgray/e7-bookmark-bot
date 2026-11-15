@@ -15,6 +15,7 @@ launcher.py —— 双击 run_bot.bat 后的交互菜单
 """
 
 import sys
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent   # 项目根 (bot 包 / point_2026.lua 所在)
@@ -117,17 +118,24 @@ def run_bot(argv):
         return 130
 
 
-def confirm_and_run(count, ref_debug=False):
+def confirm_and_run(count, ref_debug=False, buy_friend=False):
     print("将刷 %d 次 (最多消耗天空石 %d + 书签/奖牌的金币)%s" %
-          (count, count * 3, " [调试:计数友情点数]" if ref_debug else ""))
+          (count, count * 3, " [调试:计数友情点数]" if ref_debug and not buy_friend else ""))
+    if buy_friend:
+        print("同时购买友情点数：每份 50 点，额外消耗 18,000 金币")
     if input("确认开始? (Y/n): ").strip().lower() in ("", "y", "yes"):
         hr()
-        run_bot(["--launch", "--max-refresh", str(count)] +
+        run_bot(["--launch", "--max-refresh", str(count),
+                 "--buy-friend" if buy_friend else "--no-buy-friend"] +
                 (["--ref"] if ref_debug else []))
 
 
 def main():
     ref_debug = False   # 调试-计数友情点数 (默认关)
+    try:
+        buy_friend = bool(json.loads((ROOT / 'config.json').read_text(encoding='utf-8')).get('buy_friend', False))
+    except (OSError, ValueError, AttributeError):
+        buy_friend = False
     while True:
         print()
         hr("═")
@@ -144,12 +152,17 @@ def main():
         print("  c    刷 500 次")
         print("  数字 直接指定次数 (如 37)")
         print("  d    dry-run 识别自检 (不花钱)")
+        print("  f    购买友情点数  [当前: %s]" % ("开" if buy_friend else "关"))
         print("  g    调试-计数友情点数  [当前: %s]" % ("开" if ref_debug else "关"))
         print("  q    退出")
         choice = input("选择: ").strip().lower()
 
         if choice == "q":
             return 0
+        elif choice == "f":
+            buy_friend = not buy_friend
+            print("购买友情点数: %s" % ("开，每份 50 点、18,000 金币；跳过计数验证" if buy_friend else "关"))
+            continue
         elif choice == "g":
             ref_debug = not ref_debug
             print("调试-计数友情点数: %s" %
@@ -159,17 +172,18 @@ def main():
             ok, _ = precheck()
             if ok:
                 hr()
-                run_bot(["--dry-run", "--launch"] + (["--ref"] if ref_debug else []))
+                run_bot(["--dry-run", "--launch", "--buy-friend" if buy_friend else "--no-buy-friend"] +
+                        (["--ref"] if ref_debug else []))
         elif choice in PRESETS:
             ok, _ = precheck()
             if ok:
                 hr()
-                confirm_and_run(PRESETS[choice], ref_debug)
+                confirm_and_run(PRESETS[choice], ref_debug, buy_friend)
         elif choice.isdigit() and int(choice) > 0:
             ok, _ = precheck()
             if ok:
                 hr()
-                confirm_and_run(int(choice), ref_debug)
+                confirm_and_run(int(choice), ref_debug, buy_friend)
         else:
             print("无效选择")
 

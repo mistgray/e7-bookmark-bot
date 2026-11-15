@@ -42,6 +42,7 @@ from .waiting import ResponseWait
 from .network import detect_network_prompt, NetworkRestart, NetworkUnavailable
 from .title import detect_title
 from .diagnostics import Diagnostics, IncidentSnapshot
+from .items import FRIEND_TARGET, FRIEND_AMOUNT, FRIEND_PRICE
 
 
 class BotStopped(BaseException):
@@ -53,10 +54,10 @@ class BotStopped(BaseException):
 class ScanIncomplete(Exception):
     """当前列表扫描未完成，须恢复位置后重扫。"""
 
-# 目标物: 只买神秘奖牌 + 誓约书签 (友情书签当前版本已废弃)
+# 默认目标；友情点数在明确开启购买选项后加入。
 TARGETS_ALL = ["mul_神秘奖牌", "mul_誓约书签"]
 # 模板匹配名映射 (img_ 模板在 bot/templates/, 对亮度变化免疫, 作为 color 的兜底)
-TARGET_TEMPLATE = {"mul_誓约书签": "bookmark", "mul_神秘奖牌": "medal"}
+TARGET_TEMPLATE = {"mul_誓约书签": "bookmark", "mul_神秘奖牌": "medal", FRIEND_TARGET: "friend"}
 # 友情点数参照物: 高频出现, 只用于验证流程 (点击购买→取消), 不真买
 REF_TEMPLATE = "friend"
 
@@ -96,6 +97,7 @@ class Stats:
     def __init__(self):
         self.refreshes = 0
         self.found = {"mul_神秘奖牌": 0, "mul_誓约书签": 0}
+        self.buy_friend = False
         self.spent_gold = 0
         self.spent_diamond = 0
         self.ref_count = 0          # 友情点数参照验证次数 (购买→取消)
@@ -105,6 +107,7 @@ class Stats:
     def as_dict(self):
         return {"refreshes": self.refreshes,
                 "found": self.found,
+                "buy_friend": self.buy_friend,
                 "spent_gold": self.spent_gold,
                 "spent_diamond": self.spent_diamond,
                 "ref_count": self.ref_count,
@@ -129,12 +132,19 @@ class BookmarkBot:
             "save_dir": None,
             "soft_recover_deadline": 120,
             "ref_enabled": False,        # 调试-计数友情点数 (购买→取消), 默认关
+            "buy_friend": False,
             "fast_mode": True,
             "result_timeout": 30,       # 结果观察上限，不是固定等待时间
         }
         if cfg:
             self.cfg.update(cfg)
+        self.cfg["targets"] = [t for t in self.cfg["targets"] if t != FRIEND_TARGET]
+        if self.cfg["buy_friend"]:
+            self.cfg["targets"].append(FRIEND_TARGET)
+            # 真实购买优先，避免调试开窗取消干扰同一商品。
+            self.cfg["ref_enabled"] = False
         self.stats = Stats()
+        self.stats.buy_friend = bool(self.cfg["buy_friend"])
         self.session = self.cfg.get("session")
         self._save_dir = Path(self.cfg["save_dir"] or (
             self.session.diagnostic_dir if self.session else paths.data_dir() / "diagnostics" / "adhoc"))
@@ -1483,7 +1493,7 @@ class BookmarkBot:
             if self._observe_purchase():
                 return True
             self._pause(.12)
-        label = {"mul_誓约书签": "誓约书签", "mul_神秘奖牌": "神秘奖牌"}.get(name, name)
+        label = name.removeprefix("mul_")
         raise PurchaseUnconfirmed("%s购买结果未确认，停止本局；本次暂未计入产出和金币消耗" % label)
 
     def _observe_purchase(self):
@@ -1502,13 +1512,15 @@ class BookmarkBot:
         self.stats.spent_gold += self._unit_price(name)
         self.stats.found[name] = self.stats.found.get(name, 0) + 1
         self._persist_stats(purchase=name)
-        label = {"mul_誓约书签": "誓约书签", "mul_神秘奖牌": "神秘奖牌"}.get(name, name)
-        self.log("    已购买 %s (本局累计 %d 抽, 金币累计 -%d)" %
-                 (label, self.stats.found[name], self.stats.spent_gold))
+        label = name.removeprefix("mul_")
+        quantity = ("%s 点" % format(self.stats.found[name] * FRIEND_AMOUNT, ",")
+                    if name == FRIEND_TARGET else "%d 抽" % self.stats.found[name])
+        self.log("    已购买 %s (本局累计 %s, 金币累计 -%d)" %
+                 (label, quantity, self.stats.spent_gold))
         return True
 
     def _unit_price(self, name):
-        return {"mul_誓约书签": 184000, "mul_神秘奖牌": 280000}.get(name, 0)
+        return {"mul_誓约书签": 184000, "mul_神秘奖牌": 280000, FRIEND_TARGET: FRIEND_PRICE}.get(name, 0)
 
     @measured("stages", "refresh")
     def refresh(self):
@@ -1686,6 +1698,9 @@ class BookmarkBot:
                 prob = "-"
             self.log("  %-6s : %3d 抽   %s   金币 -%d" %
                      (label, c, prob, c * price))
+        if self.cfg["buy_friend"] or self.stats.found.get(FRIEND_TARGET, 0):
+            count = self.stats.found.get(FRIEND_TARGET, 0)
+            self.log("  友情点数   : %s 点   金币 -%d" % (format(count * FRIEND_AMOUNT, ","), count * FRIEND_PRICE))
         if self.stats.ref_count:
             from collections import Counter
             dist = Counter(self.stats.ref_rows)
@@ -1722,6 +1737,9 @@ class BookmarkBot:
         self.log("=" * 60)
         self.log("刷书签启动  目标 %d 次  (Ctrl+C 或停止按钮随时中断)" %
                  self.cfg["max_refresh"])
+        if self.cfg["buy_friend"]:
+            self.log("本局购买友情点数：每份 %d 点，消耗 %s 金币；不参与运势评价" %
+                     (FRIEND_AMOUNT, format(FRIEND_PRICE, ",")))
         self.log("=" * 60)
 
         try:

@@ -203,7 +203,7 @@ class FastShop:
             if hit is None:
                 raise FastFlowError("点击前补查已发现第%d件目标，后续画面尚未重新确认" % slot)
         if hit is None:
-            self._reference(region)
+            self._reference(region, center, self.upper_gate if upper else self.lower_gate)
             return
         name = hit[0]
         badge = np.asarray(self.bot.v.img.convert("L"))[center - 32:center + 1, 1088:1112]
@@ -251,12 +251,37 @@ class FastShop:
             self.purchased.add(slot)
             self.bot._pause(.25)
 
-    def _reference(self, region):
-        if self.bot.cfg.get("ref_enabled"):
-            pos = self.bot.v.find_template("friend", region=region)
-            if pos is not None:
+    def _reference(self, region, center, gate):
+        if not self.bot.cfg.get("ref_enabled"):
+            return
+        if self.bot.v.find_template("friend", region=region) is None:
+            return
+        badge = np.asarray(self.bot.v.img.convert("L"))[center - 32:center + 1, 1088:1112]
+        zero, one = ncc(badge, self.assets.count_zero), ncc(badge, self.assets.count_one)
+        if zero > .95 and zero - one > .15:
+            return
+        # 参照也可能在刷新动画早期被识别；等同排按钮稳定后再开窗。
+        self.bot._pause(1)
+        gate.reset()
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            network_elapsed = self.bot._network_elapsed
+            image = self.snap()
+            deadline += self.bot._network_elapsed - network_elapsed
+            if gate.update(image, self.bot.shop_ready(), time.monotonic()):
                 self.confirm_pending()
-                self.bot._ref_validate(pos)
+                if not self.bot.shop_ready():
+                    gate.reset()
+                    continue
+                pos = self.bot.v.find_template("friend", region=region)
+                button = self.bot._locate_button(pos[1]) if pos else None
+                if button and abs(button[1] - center) <= 20 and self.bot._button_available(*button):
+                    self.bot._ref_validate(pos)
+                    return
+            self.bot._pause(.04)
+        if not self.bot.shop_ready():
+            raise FastFlowError("友情点数参照前商店画面不可扫描")
+        self.bot.log("[ref] 友情点数参照或按钮尚未确认，跳过本次验证")
 
     def open_purchase(self, name, pos, button):
         """只补点商品入口一次；付款仍由共享核心发送一次。"""

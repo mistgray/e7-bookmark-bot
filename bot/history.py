@@ -2,12 +2,28 @@
 import json
 
 from .luck import luck, luck_single, P_BK, P_MD
+from .items import FRIEND_TARGET, FRIEND_AMOUNT
+
+
+def _stored_stats(record):
+    try:
+        raw = json.loads(record.get("stats_json") or "{}")
+        return raw if isinstance(raw, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def friendship_points(record):
+    """旧记录没有该项时视为零；调试参照次数不属于实际购买。"""
+    found = _stored_stats(record).get("found", {})
+    count = found.get(FRIEND_TARGET, 0) if isinstance(found, dict) else 0
+    return count * FRIEND_AMOUNT if type(count) is int and count >= 0 else 0
 
 
 def summarize(records, target=500, partial_counts=None):
     """总统计覆盖全部筛选记录；曲线最多取 300 个按时间排序的局。"""
     summary = dict(runs=len(records), refreshes=0, bookmarks=0, medals=0,
-                   gold=0, diamonds=0, minutes=0.0)
+                   gold=0, diamonds=0, minutes=0.0, friendship=0)
     ordered = list(reversed(records))
     count = len(ordered)
     selected = {round(i * (count - 1) / 299) for i in range(300)} if count > 300 else set(range(count))
@@ -15,6 +31,7 @@ def summarize(records, target=500, partial_counts=None):
     for index, record in enumerate(ordered):
         for key in ("refreshes", "bookmarks", "medals", "gold", "diamonds", "minutes"):
             summary[key] += record[key]
+        summary["friendship"] += friendship_points(record)
         if index in selected:
             single, _ = record_evaluation(record)
             recent = recent_result((ordered[i] for i in range(index, -1, -1)),
@@ -73,7 +90,9 @@ def record_evaluation(record):
 
 def record_stats(record):
     return {"refreshes": record["refreshes"],
-            "found": {"mul_誓约书签": record["bookmarks"], "mul_神秘奖牌": record["medals"]},
+            "found": {"mul_誓约书签": record["bookmarks"], "mul_神秘奖牌": record["medals"],
+                      FRIEND_TARGET: friendship_points(record) // FRIEND_AMOUNT},
+            "buy_friend": bool(_stored_stats(record).get("buy_friend", False)),
             "spent_gold": record["gold"], "spent_diamond": record["diamonds"],
             "minutes": record["minutes"], "end_status": record["status"]}
 

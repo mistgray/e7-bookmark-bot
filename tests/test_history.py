@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtWidgets
 from bot.records import DataStore
 from bot.history import evaluate, record_evaluation, record_stats
+from bot.items import FRIEND_TARGET
 from gui import gui_qt as gui
 
 
@@ -49,6 +50,55 @@ class HistoryTests(unittest.TestCase):
         mean = sum(record_evaluation(self.store.history_record(s.id))[0]["total"]["pct"]
                    for s in (first, second)) / 2
         self.assertNotAlmostEqual(summary["evaluation"]["total"]["pct"], mean, places=2)
+
+    def test_friend_purchases_survive_history_and_do_not_change_luck_or_recent_slicing(self):
+        session = self.store.start_run('real', 800, 'gui')
+        stats = {'refreshes': 200, 'buy_friend': True, 'ref_count': 19,
+                 'found': {FRIEND_TARGET: 1}, 'spent_gold': 18000}
+        session.snapshot(stats, purchase=FRIEND_TARGET)
+        stats.update(refreshes=700, found={FRIEND_TARGET: 2}, spent_gold=36000)
+        session.snapshot(stats, purchase=FRIEND_TARGET)
+        stats['found']['mul_誓约书签'] = 1
+        stats['spent_gold'] += 184000
+        session.snapshot(stats, purchase='mul_誓约书签')
+        stats['refreshes'] = 800
+        session.finish(stats, 'completed')
+        failed = self.store.start_run('real', 1, 'gui')
+        failed.finish({'refreshes': 1, 'found': {FRIEND_TARGET: 10}}, 'failed', '结果未确认')
+        record = self.store.history_record(session.id)
+        restored = record_stats(record)
+        self.assertTrue(restored['buy_friend'])
+        self.assertEqual(restored['found'][FRIEND_TARGET], 2)
+        self.assertEqual(record_evaluation(record)[0], evaluate(800, 1, 0))
+        page = self.store.history_page(include_abnormal=True)
+        overview = self.store.history_overview()
+        self.assertEqual(page['summary']['friendship'], 100)
+        self.assertEqual(overview['summary']['friendship'], 100)
+        self.assertEqual(overview['summary']['gold'], 220000)
+        self.assertEqual(overview['recent']['evaluation'], evaluate(500, 1, 0))
+        self.assertFalse(overview['recent']['expanded'])
+        reopened = DataStore(self.store.root)
+        try:
+            self.assertEqual(reopened.history_overview()['summary']['friendship'], 100)
+        finally:
+            reopened.close()
+        dialog = gui.HistoryDialog(None, self.store)
+        try:
+            self.assertIn('100 点', dialog.friendship.text())
+            dialog.show_record(session.id)
+            self.assertTrue(any('100 点' in label.text()
+                                for label in dialog.detail_panel.findChildren(QtWidgets.QLabel)))
+        finally:
+            dialog.close()
+
+    def test_old_reference_validation_is_not_reinterpreted_as_purchased_friendship(self):
+        session = self.run_record()
+        with self.store.connection:
+            self.store.connection.execute('UPDATE runs SET stats_json=? WHERE id=?',
+                (json.dumps({'ref_count': 15, 'ref_rows': ['第2排'] * 15}), session.id))
+        self.assertEqual(self.store.history_page()['summary']['friendship'], 0)
+        self.assertEqual(self.store.history_overview()['summary']['friendship'], 0)
+        self.assertEqual(record_stats(self.store.history_record(session.id))['found'][FRIEND_TARGET], 0)
 
     def test_dry_running_and_abnormal_are_excluded_from_cumulative(self):
         normal = self.run_record()

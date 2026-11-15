@@ -493,6 +493,10 @@ class HistoryDialog(QtWidgets.QDialog):
             cell.addWidget(note)
             metrics.addLayout(cell, index // 3, index % 3)
         layout.addLayout(metrics)
+        self.friendship = QtWidgets.QLabel()
+        self.friendship.setStyleSheet("font-size:15px; color:#39865A;")
+        self.friendship.hide()
+        layout.addWidget(self.friendship)
         layout.addStretch(1)
         self.period.currentIndexChanged.connect(self._change_filter)
         self.simulation.toggled.connect(self._change_filter)
@@ -588,6 +592,8 @@ class HistoryDialog(QtWidgets.QDialog):
                                          (format(summary[key], ","), rate_text(summary[key], summary["refreshes"])))
                 self.values[key].setToolTip("实际产出率 = 抽数 ÷ 刷取次数；期望产出率 %s。" % expected)
             self.values["minutes"].setText("%.1f 分钟" % summary["minutes"])
+            self.friendship.setText("友情点数  <b>%s 点</b>" % format(summary["friendship"], ","))
+            self.friendship.setVisible(summary["friendship"] > 0)
             for key, multiplier in (("bookmarks", 5), ("medals", 50)):
                 self.values[key + "_note"].setText("%s 个" % format(summary[key] * multiplier, ","))
             for key in ("refreshes", "diamonds", "gold", "minutes"):

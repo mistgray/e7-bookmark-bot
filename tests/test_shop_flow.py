@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageEnhance
 
 from bot.bot import BookmarkBot, BotStopped, ScanIncomplete, Stats, SHOP_MARKS, BUY_POPUP, REFRESH_POPUP
 from bot.vision import rgb
+from bot.items import FRIEND_TARGET
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,6 +250,31 @@ class ShopFlowTests(unittest.TestCase):
                          [(606, 146), (606, 291)])
         self.bot._buy.assert_not_called()
         self.dev.tap.assert_not_called()
+
+    def test_friend_purchase_is_opt_in_and_overrides_reference_without_changing_defaults(self):
+        for enabled in (False, True, False):
+            with self.subTest(enabled=enabled):
+                bot = BookmarkBot(self.dev, ROOT / 'point_2026.lua',
+                                  cfg={'save_dir': self.bot.cfg['save_dir'],
+                                       'buy_friend': enabled, 'ref_enabled': True}, log=Mock())
+                with Image.open(ROOT / 'tests/fixtures/fast_shop_top.png') as image:
+                    bot.v.set_frame(image.convert('RGB'))
+                names = [name for name, pos in bot.iter_targets()]
+                self.assertEqual(FRIEND_TARGET in names, enabled)
+                self.assertEqual(bot.cfg['ref_enabled'], not enabled)
+                self.assertEqual(bot.stats.as_dict()['buy_friend'], enabled)
+
+    def test_ordinary_scan_buys_friend_using_same_target_loop_without_reference_cancel(self):
+        with Image.open(ROOT / 'tests/fixtures/fast_shop_top.png') as image:
+            self.frame = image.convert('RGB')
+        self.bot.cfg['targets'] = [FRIEND_TARGET]
+        self.bot.shop_ready = Mock(return_value=True)
+        self.bot._buy = Mock(return_value=True)
+        self.bot._ref_validate = Mock()
+        self.assertTrue(self.bot.scan_and_buy())
+        self.bot._buy.assert_called_once()
+        self.assertEqual(self.bot._buy.call_args.args[0], FRIEND_TARGET)
+        self.bot._ref_validate.assert_not_called()
 
     def test_next_template_candidate_without_purchase_button_is_not_bought(self):
         with Image.open(ROOT / "bot/templates/bookmark.png") as raw:
