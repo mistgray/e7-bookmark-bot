@@ -60,7 +60,7 @@ class DailySigninTests(unittest.TestCase):
         for mark in SHOP_MARKS:
             for x, y, color in self.bot.p["cmp"][mark]:
                 self.signin.putpixel((x, y), rgb(color))
-        with patch.object(self.bot, "_menu_button_visible", return_value=True), \
+        with patch.object(self.bot, "_menu_lit", return_value=True), \
              patch.object(self.bot.v, "find_template", return_value=(50, 300)):
             self.assertFalse(self.bot.in_lobby())
             self.assertFalse(self.bot.in_shop())

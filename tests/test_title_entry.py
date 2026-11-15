@@ -386,6 +386,47 @@ class TitleEntryTests(unittest.TestCase):
             frame.paste(image,(490,100))
         return frame
 
+    def lobby_frame(self, dim=False):
+        frame = self.popup.copy()
+        with Image.open(ROOT / 'bot/templates/lobby.png') as template:
+            frame.paste(template.convert('RGB'), (0, 180))
+        # 2026-11-15 实测增益弹窗首帧与无弹窗大厅的菜单像素；不包含个人信息。
+        colors = ([(30,48,75)] * 3 + [(22,30,43)] if dim else
+                  [(68,135,235)] * 3 + [(39,68,114)])
+        for point, color in zip(((1230,35),(1235,45),(1247,35),(1240,45)), colors):
+            frame.putpixel(point, color)
+        frame.putpixel(self.bot.p['xy']['菜单按钮'], colors[0])
+        return frame
+
+    def test_dim_visible_menu_over_popup_is_not_a_ready_lobby(self):
+        self.bot.v.set_frame(self.lobby_frame(dim=True))
+        self.assertEqual(self.bot.v.color_at(*self.bot.p['xy']['菜单按钮']), (30,48,75))
+        self.assertIsNotNone(self.bot.v.find_template('lobby', region=(0,100,110,600)))
+        self.assertFalse(self.bot.in_lobby())
+        self.assertEqual(self.bot.classify_page(), 'unknown')
+        self.dev.screenshot.assert_not_called()
+
+    def test_clear_lobby_accepts_three_lit_samples_without_another_capture(self):
+        self.bot.v.set_frame(self.lobby_frame())
+        self.assertTrue(self.bot.in_lobby())
+        self.assertEqual(self.bot.classify_page(), 'lobby')
+        self.dev.screenshot.assert_not_called()
+
+    def test_signin_then_dim_lobby_popup_keeps_corner_route_until_clear_lobby(self):
+        self.frame = self.signin
+        def hook(kind, position):
+            if kind == 'back':
+                self.frame = self.lobby_frame(dim=True)
+            else:
+                self.assertEqual(position, (200,660))
+                self.frame = self.lobby_frame()
+            return True
+        self.hook = hook
+        self.assertTrue(self.bot._wait_game_boot())
+        self.assertEqual([action['kind'] for action in self.actions], ['back','tap'])
+        self.assertEqual([action['page'] for action in self.actions], ['signin','unknown'])
+        self.assertEqual(self.bot.classify_page(), 'lobby')
+
     def test_starting_assistant_on_support_notice_closes_it_before_generic_return(self):
         self.frame = self.support_frame()
         self.hook = lambda kind,position:setattr(self,'frame',self.shop) or True

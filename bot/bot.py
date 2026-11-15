@@ -632,17 +632,9 @@ class BookmarkBot:
         return (self.in_shop() and self.v.cmp(BUY_POPUP) is None
                 and self.v.cmp(REFRESH_POPUP) is None)
 
-    def _menu_button_visible(self):
-        x, y = self.p["xy"]["菜单按钮"]
-        c = self.v.color_at(x, y)
-        if not c:
-            return False
-        return c[2] > c[0] + 20 and c[2] > 60      # 蓝色占优
-
     def in_lobby(self):
-        """大厅判定: 菜单按钮可见 且 大厅左侧栏特征存在。
-        仅凭菜单按钮会误判 —— 背包等界面菜单按钮可见但点不开 (2026-09-14 实测)。"""
-        if self._on_daily_signin() or not self._menu_button_visible():
+        """大厅就绪: 菜单处于亮态且侧栏存在，排除半透明弹窗后的暗菜单。"""
+        if self._on_daily_signin() or not self._menu_lit():
             return False
         return self.v.find_template("lobby", region=(0, 100, 110, 600)) is not None
 
