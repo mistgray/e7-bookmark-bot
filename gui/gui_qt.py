@@ -608,7 +608,7 @@ class ConfirmDialog(QtWidgets.QDialog):
         lay.addSpacing(16)
         lay.addWidget(divider())
         lay.addSpacing(16)
-        self.var_fast_mode = QtWidgets.QCheckBox("快速刷取")
+        self.var_fast_mode = QtWidgets.QCheckBox("快速刷取（推荐）")
         self.var_fast_mode.setChecked(bool(fast_mode))
         self.var_fast_mode.setToolTip(HOVER_HELP["快速刷取"])
         self.var_fast_mode.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
@@ -616,6 +616,8 @@ class ConfirmDialog(QtWidgets.QDialog):
         lay.addSpacing(12)
         friend_row = QtWidgets.QHBoxLayout()
         self.var_buy_friend = QtWidgets.QCheckBox("购买友情点数")
+        self.var_buy_friend.setIcon(QtGui.QIcon(str(paths.resource_root() / "gui/icons/friend.png")))
+        self.var_buy_friend.setIconSize(QtCore.QSize(20, 20))
         self.var_buy_friend.setChecked(bool(buy_friend))
         self.var_buy_friend.setToolTip(HOVER_HELP["购买友情点数"])
         self.var_buy_friend.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
@@ -704,7 +706,7 @@ class SettlementPanel(QtWidgets.QWidget):
         def row(label, value, color=C_TEXT, overall=False, primary=False, icon=None):
             line = QtWidgets.QHBoxLayout()
             line.setSpacing(8)
-            if icon and history:
+            if icon and (history or icon == "friend.png"):
                 image = item_icon(icon, 20, self)
                 if image is not None:
                     line.addWidget(image)
@@ -757,7 +759,7 @@ class SettlementPanel(QtWidgets.QWidget):
         friendship = s.get("found", {}).get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
         if s.get("buy_friend") or friendship:
             lay.addSpacing(6)
-            row("友情点数", "%s 点" % format(friendship, ","), C_OK)
+            row("友情点数", "%s 点" % format(friendship, ","), C_OK, icon="friend.png")
         lay.addSpacing(6)
         row("模拟天空石消耗" if simulated and not history else "天空石消耗", format(s.get("spent_diamond", 0), ","))
         row("模拟金币消耗" if simulated and not history else "金币消耗", format(s.get("spent_gold", 0), ","))
@@ -2071,6 +2073,8 @@ class App(QtWidgets.QMainWindow):
             color = C_WARN
         elif line.startswith("[ok]") or "✓" in line:
             color = C_OK
+        elif "友情点数" in line and (line.startswith("★") or "已购买" in line):
+            color = C_TEXT
         elif line.startswith("★") or "已购买" in line or "结算" in line:
             color = C_GOLD
         elif line.startswith("[stop]") or line.startswith("─") or line.startswith("="):
@@ -2190,23 +2194,41 @@ class App(QtWidgets.QMainWindow):
     def _start_run(self, count):
         if not self._env_ok:
             self._append_log("[!] 提醒: 模拟器/游戏未就绪, 将尝试自行启动 (可能需要 1~4 分钟)")
-        dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)),
-                               buy_friend=bool(self._cfg.get("buy_friend", False)))
+        dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)))
         if dialog.exec() != QtWidgets.QDialog.Accepted:
             self._append_log("[ ] 已取消")
             return
+        buy_friend = dialog.buy_friend_result
+        if buy_friend and not self._confirm_friend_purchase():
+            self._append_log("[ ] 已取消，请重新选择刷取选项")
+            return
         self._cfg["fast_mode"] = dialog.fast_mode_result
-        self._cfg["buy_friend"] = dialog.buy_friend_result
+        self._cfg.pop("buy_friend", None)
         try:
             save_config(self._cfg)
         except OSError as error:
             self._append_log("[!] 本次选项已应用，但未能保存到设置: %s" % error)
-        self._spawn(count, dry_run=False)
+        self._spawn(count, dry_run=False, buy_friend=buy_friend)
+
+    def _confirm_friend_purchase(self):
+        dialog = QtWidgets.QMessageBox(self)
+        dialog.setWindowTitle("确认刷取友情点数")
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setText("你勾选了“购买友情点数”。")
+        dialog.setInformativeText("友情点数通常不需要专门刷取，购买会额外消耗大量金币。\n\n"
+                                  "每份 50 点需要 18,000 金币，额外消耗不包含在上方金币预计中。\n\n"
+                                  "确认仍需要刷取友情点数吗？")
+        cancel = dialog.addButton("返回检查", QtWidgets.QMessageBox.RejectRole)
+        proceed = dialog.addButton("仍然刷取", QtWidgets.QMessageBox.AcceptRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is proceed
 
     def _start_dry(self):
         self._spawn(0, dry_run=True)
 
-    def _spawn(self, count, dry_run):
+    def _spawn(self, count, dry_run, buy_friend=False):
         if self._store is not None:
             try:
                 self._active_session = self._store.start_run(
@@ -2217,12 +2239,13 @@ class App(QtWidgets.QMainWindow):
         self._set_running(True)
         self._progress_target = max(1, count)
         self._last_found = (0, 0)
+        self._update_friendship(0, buy_friend and not dry_run)
         self.progress_c.set_progress(0, self._progress_target, animate=False)
         self._stopped_by_user = False
         self._stop_event = threading.Event()
         self._set_run_chip("助手运行中", C_OK)
         t = threading.Thread(target=self._worker,
-                             args=(count, dry_run, self._stop_event), daemon=True)
+                             args=(count, dry_run, self._stop_event, buy_friend), daemon=True)
         t.start()
         self.worker = t
         # 设置: 开始刷取后自动切换到简洁模式 (真实刷取才切, dry-run 不切)
@@ -2240,7 +2263,7 @@ class App(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------ worker
 
-    def _worker(self, count, dry_run, stop_event):
+    def _worker(self, count, dry_run, stop_event, buy_friend=False):
         bot = None
         dev = None
         session = getattr(self, "_active_session", None)
@@ -2276,7 +2299,7 @@ class App(QtWidgets.QMainWindow):
             cfg = {"dry_run": dry_run,
                    "session": session,
                    "ref_enabled": self.var_ref.isChecked(),
-                   "buy_friend": bool(self._cfg.get("buy_friend", False)),
+                   "buy_friend": bool(buy_friend) and not dry_run,
                    "fast_mode": bool(self._cfg.get("fast_mode", True)),
                    "max_refresh": max(1, count)}
             bot = BookmarkBot(dev, str(paths.points_file()), cfg=cfg, log=self._log,
@@ -2346,6 +2369,13 @@ class App(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------ 实时统计
 
+    def _update_friendship(self, points, enabled):
+        icon = (paths.resource_root() / "gui/icons/friend.png").as_posix()
+        for label in (self.lbl_friend, self.lbl_c_friend):
+            label.setText('<img src="%s" width="16" height="16"> 友情点数  <b>%s 点</b>' %
+                          (icon, format(points, ",")))
+            label.setVisible(bool(enabled))
+
     def _update_stats(self, snapshot=None):
         if snapshot is None:
             bot = self.bot
@@ -2366,9 +2396,7 @@ class App(QtWidgets.QMainWindow):
         bk = s.found.get("mul_誓约书签", 0)
         md = s.found.get("mul_神秘奖牌", 0)
         friendship = s.found.get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
-        for label in (self.lbl_friend, self.lbl_c_friend):
-            label.setText("友情点数  <b>%s 点</b>" % format(friendship, ","))
-            label.setVisible(bool(getattr(s, "buy_friend", False) or friendship))
+        self._update_friendship(friendship, getattr(s, "buy_friend", False))
         for current, previous, label in zip((bk, md), self._last_found, (self.lbl_bk, self.lbl_md)):
             if current > previous:
                 label.flash()
@@ -2544,6 +2572,7 @@ def selftest():
     settings._save()
     confirm = ConfirmDialog(win, 100)
     assert confirm.fast_mode_result, "快速刷取应默认开启"
+    assert not confirm.var_buy_friend.icon().isNull(), "友情点数图标缺失"
     assert not confirm.buy_friend_result, "友情点数购买应默认关闭"
     confirm.var_buy_friend.setChecked(True)
     assert confirm.buy_friend_result, "开始确认未读取友情点数购买选择"

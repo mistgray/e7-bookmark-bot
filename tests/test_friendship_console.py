@@ -13,8 +13,8 @@ from bot.records import DataStore
 
 
 class FriendshipConsoleTests(unittest.TestCase):
-    def test_command_line_overrides_saved_purchase_choice_without_rewriting_it(self):
-        for saved, flag, expected in ((False, [], False), (True, [], True),
+    def test_command_line_needs_an_explicit_purchase_choice_and_ignores_legacy_preferences(self):
+        for saved, flag, expected in ((False, [], False), (True, [], False),
                                       (False, ['--buy-friend'], True), (True, ['--no-buy-friend'], False)):
             with self.subTest(saved=saved, flag=flag), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -52,6 +52,12 @@ class FriendshipConsoleTests(unittest.TestCase):
 
     def test_menu_cancel_does_not_start_purchasing(self):
         with patch('builtins.input', return_value='n'), patch.object(launcher, 'run_bot') as started, \
+             contextlib.redirect_stdout(io.StringIO()):
+            launcher.confirm_and_run(5, buy_friend=True)
+        started.assert_not_called()
+
+    def test_menu_friend_warning_rejects_empty_answer(self):
+        with patch('builtins.input', side_effect=['y', '']), patch.object(launcher, 'run_bot') as started, \
              contextlib.redirect_stdout(io.StringIO()):
             launcher.confirm_and_run(5, buy_friend=True)
         started.assert_not_called()

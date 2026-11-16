@@ -15,7 +15,6 @@ launcher.py —— 双击 run_bot.bat 后的交互菜单
 """
 
 import sys
-import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent   # 项目根 (bot 包 / point_2026.lua 所在)
@@ -124,6 +123,10 @@ def confirm_and_run(count, ref_debug=False, buy_friend=False):
     if buy_friend:
         print("同时购买友情点数：每份 50 点，额外消耗 18,000 金币")
     if input("确认开始? (Y/n): ").strip().lower() in ("", "y", "yes"):
+        if buy_friend:
+            print("友情点数通常不需要专门刷取，购买会额外消耗大量金币。")
+            if input("仍要购买友情点数? (y/N): ").strip().lower() not in ("y", "yes"):
+                return
         hr()
         run_bot(["--launch", "--max-refresh", str(count),
                  "--buy-friend" if buy_friend else "--no-buy-friend"] +
@@ -132,10 +135,7 @@ def confirm_and_run(count, ref_debug=False, buy_friend=False):
 
 def main():
     ref_debug = False   # 调试-计数友情点数 (默认关)
-    try:
-        buy_friend = bool(json.loads((ROOT / 'config.json').read_text(encoding='utf-8')).get('buy_friend', False))
-    except (OSError, ValueError, AttributeError):
-        buy_friend = False
+    buy_friend = False  # 每次任务都要明确开启，不沿用 GUI 或上次任务。
     while True:
         print()
         hr("═")
@@ -174,16 +174,19 @@ def main():
                 hr()
                 run_bot(["--dry-run", "--launch", "--buy-friend" if buy_friend else "--no-buy-friend"] +
                         (["--ref"] if ref_debug else []))
+                buy_friend = False
         elif choice in PRESETS:
             ok, _ = precheck()
             if ok:
                 hr()
                 confirm_and_run(PRESETS[choice], ref_debug, buy_friend)
+                buy_friend = False
         elif choice.isdigit() and int(choice) > 0:
             ok, _ = precheck()
             if ok:
                 hr()
                 confirm_and_run(int(choice), ref_debug, buy_friend)
+                buy_friend = False
         else:
             print("无效选择")
 

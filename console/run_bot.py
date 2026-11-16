@@ -45,7 +45,7 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--fast", dest="fast_mode", action="store_true", help="开启快速刷取")
     mode.add_argument("--no-fast", dest="fast_mode", action="store_false", help="使用普通刷取模式")
-    ap.set_defaults(fast_mode=None, buy_friend=None)
+    ap.set_defaults(fast_mode=None, buy_friend=False)
     args = ap.parse_args()
 
     # 未指定 --mumu-dir 时, 回退读取 GUI 引导保存的 config.json
@@ -89,8 +89,7 @@ def main():
                "ref_enabled": args.ref, "session": session}
         cfg["fast_mode"] = (bool(preferences.get("fast_mode", True))
                             if args.fast_mode is None else args.fast_mode)
-        cfg["buy_friend"] = (bool(preferences.get("buy_friend", False))
-                              if args.buy_friend is None else args.buy_friend)
+        cfg["buy_friend"] = args.buy_friend
 
         bot = BookmarkBot(dev, args.points, cfg=cfg, log=log)
 

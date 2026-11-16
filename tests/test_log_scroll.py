@@ -4,7 +4,7 @@ import unittest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6 import QtWidgets
-from gui.gui_qt import App
+from gui.gui_qt import App, C_TEXT, C_GOLD, C_WARN
 
 
 class LogScrollTests(unittest.TestCase):
@@ -87,6 +87,24 @@ class LogScrollTests(unittest.TestCase):
         bar, previous = self.scroll_up(self.win.txt_log)
         self.qtapp.processEvents()
         self.assertEqual(bar.value(), previous)
+
+    def test_friend_purchase_logs_use_text_color_while_other_rewards_and_warnings_keep_their_colors(self):
+        cases = [('★ mul_友情点数 第2排', C_TEXT), ('    已购买 友情点数 (本局累计 50 点)', C_TEXT),
+                 ('★ mul_誓约书签 第2排', C_GOLD), ('    已购买 神秘奖牌', C_GOLD),
+                 ('[!] 友情点数购买失败', C_WARN)]
+        for line, expected in cases:
+            with self.subTest(line=line):
+                self.win._append_log(line, persist=False)
+                for widget in (self.win.txt_log, self.win.txt_log_c):
+                    block = widget.document().lastBlock()
+                    pieces = []
+                    iterator = block.begin()
+                    while not iterator.atEnd():
+                        fragment = iterator.fragment()
+                        if fragment.isValid():
+                            pieces.append((fragment.text(), fragment.charFormat().foreground().color().name()))
+                        iterator += 1
+                    self.assertEqual(pieces[-1][1], expected.lower())
 
 
 if __name__ == '__main__':

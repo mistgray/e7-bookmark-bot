@@ -592,7 +592,9 @@ class HistoryDialog(QtWidgets.QDialog):
                                          (format(summary[key], ","), rate_text(summary[key], summary["refreshes"])))
                 self.values[key].setToolTip("实际产出率 = 抽数 ÷ 刷取次数；期望产出率 %s。" % expected)
             self.values["minutes"].setText("%.1f 分钟" % summary["minutes"])
-            self.friendship.setText("友情点数  <b>%s 点</b>" % format(summary["friendship"], ","))
+            icon = (paths.resource_root() / "gui/icons/friend.png").as_posix()
+            self.friendship.setText('<img src="%s" width="20" height="20"> 友情点数  <b>%s 点</b>' %
+                                    (icon, format(summary["friendship"], ",")))
             self.friendship.setVisible(summary["friendship"] > 0)
             for key, multiplier in (("bookmarks", 5), ("medals", 50)):
                 self.values[key + "_note"].setText("%s 个" % format(summary[key] * multiplier, ","))

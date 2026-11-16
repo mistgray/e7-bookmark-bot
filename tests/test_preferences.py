@@ -133,7 +133,7 @@ class PreferenceTests(unittest.TestCase):
         finally:
             self._close(win)
 
-    def test_start_confirmation_applies_and_remembers_the_selected_mode(self):
+    def test_start_remembers_fast_mode_but_friend_purchase_requires_a_new_selection(self):
         for initial in (True, False):
             with self.subTest(initial=initial):
                 win = gui.App(selftest=True)
@@ -145,20 +145,22 @@ class PreferenceTests(unittest.TestCase):
 
                 def confirm(dialog):
                     self.assertEqual(dialog.fast_mode_result, initial)
-                    self.assertEqual(dialog.buy_friend_result, not initial)
+                    self.assertFalse(dialog.buy_friend_result)
                     dialog.var_fast_mode.setChecked(not initial)
                     dialog.var_buy_friend.setChecked(initial)
                     return QtWidgets.QDialog.Accepted
 
                 try:
                     with patch.object(gui.ConfirmDialog, 'exec', confirm), \
+                         patch.object(win, '_confirm_friend_purchase', return_value=True) as warning, \
                          patch.object(gui, 'save_config', lambda cfg:saved.append(dict(cfg))):
                         win._start_run(100)
                     self.assertEqual(win._cfg['fast_mode'], not initial)
                     self.assertEqual(saved[0]['fast_mode'], not initial)
                     self.assertEqual(saved[0]['custom_option'], 7)
-                    self.assertEqual(saved[0]['buy_friend'], initial)
-                    win._spawn.assert_called_once_with(100, dry_run=False)
+                    self.assertNotIn('buy_friend', saved[0])
+                    self.assertEqual(warning.call_count, int(initial))
+                    win._spawn.assert_called_once_with(100, dry_run=False, buy_friend=initial)
                 finally:
                     self._close(win)
 
@@ -182,6 +184,84 @@ class PreferenceTests(unittest.TestCase):
             self.assertEqual(win._cfg, before)
             save.assert_not_called()
             win._spawn.assert_not_called()
+        finally:
+            self._close(win)
+
+    def test_rejecting_friend_warning_does_not_save_or_start(self):
+        win = gui.App(selftest=True)
+        win._cfg = {'fast_mode': True, 'buy_friend': True, 'custom_option': 7}
+        before = dict(win._cfg)
+        win._spawn = Mock()
+        win._env_ok = True
+
+        def choose(dialog):
+            self.assertFalse(dialog.buy_friend_result)
+            dialog.var_buy_friend.setChecked(True)
+            dialog.var_fast_mode.setChecked(False)
+            return QtWidgets.QDialog.Accepted
+
+        try:
+            with patch.object(gui.ConfirmDialog, 'exec', choose), \
+                 patch.object(win, '_confirm_friend_purchase', return_value=False), \
+                 patch.object(gui, 'save_config') as save:
+                win._start_run(100)
+            self.assertEqual(win._cfg, before)
+            save.assert_not_called()
+            win._spawn.assert_not_called()
+        finally:
+            self._close(win)
+
+    def test_each_start_requires_rechecking_friend_purchase_in_the_same_window(self):
+        win = gui.App(selftest=True)
+        win._cfg = {'fast_mode': True, 'buy_friend': True}
+        win._spawn = Mock()
+        win._env_ok = True
+        selections = iter((True, False))
+
+        def choose(dialog):
+            self.assertFalse(dialog.buy_friend_result)
+            dialog.var_buy_friend.setChecked(next(selections))
+            return QtWidgets.QDialog.Accepted
+
+        try:
+            with patch.object(gui.ConfirmDialog, 'exec', choose), \
+                 patch.object(win, '_confirm_friend_purchase', return_value=True) as warning, \
+                 patch.object(gui, 'save_config'):
+                win._start_run(100)
+                win._start_run(20)
+            self.assertEqual(warning.call_count, 1)
+            self.assertEqual(win._spawn.call_args_list,
+                             [unittest.mock.call(100, dry_run=False, buy_friend=True),
+                              unittest.mock.call(20, dry_run=False, buy_friend=False)])
+        finally:
+            self._close(win)
+
+    def test_friend_warning_defaults_to_return_and_only_explicit_acceptance_proceeds(self):
+        win = gui.App(selftest=True)
+        try:
+            for proceed in (False, True):
+                def respond(dialog):
+                    self.assertEqual(dialog.defaultButton().text(), '返回检查')
+                    self.assertIn('大量金币', dialog.informativeText())
+                    chosen = next(button for button in dialog.buttons()
+                                  if button.text() == ('仍然刷取' if proceed else '返回检查'))
+                    chosen.click()
+                    return 0
+                with self.subTest(proceed=proceed), patch.object(gui.QtWidgets.QMessageBox, 'exec', respond):
+                    self.assertEqual(win._confirm_friend_purchase(), proceed)
+        finally:
+            self._close(win)
+
+    def test_friend_stats_are_hidden_in_both_views_when_the_run_did_not_enable_them(self):
+        from bot.items import FRIEND_TARGET
+        win = gui.App(selftest=True)
+        try:
+            for enabled in (True, False):
+                win._update_stats({'refreshes': 5, 'found': {FRIEND_TARGET: 4}, 'buy_friend': enabled})
+                for label in (win.lbl_friend, win.lbl_c_friend):
+                    self.assertEqual(label.isHidden(), not enabled)
+                    self.assertIn('200 点', label.text())
+                    self.assertIn('friend.png', label.text())
         finally:
             self._close(win)
 
