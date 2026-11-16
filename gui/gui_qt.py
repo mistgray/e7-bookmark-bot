@@ -55,7 +55,7 @@ from bot.device import Device, GAME_PKG
 from bot.luck import luck, luck_single, fmt_pct
 from bot.records import APP_VERSION, open_store
 from bot.history import record_evaluation, record_stats, record_status
-from bot.items import FRIEND_TARGET, FRIEND_AMOUNT, FRIEND_PRICE
+from bot.items import FRIEND_TARGET, FRIEND_AMOUNT, FRIEND_PRICE, FRIEND_EXPECTED_RATE
 _selftest_log("Bot imports ready")
 
 APP_TITLE = "e7 刷书签助手"
@@ -101,7 +101,8 @@ HOVER_HELP = {
     "自动简洁": "<qt>开始刷取时自动切到小窗；识别自检不切换。</qt>",
     "快速刷取": "<qt>默认开启，提前识别以减少等待。游戏响应慢时会继续等待与核对；关闭后使用普通模式，适合兼容排查。</qt>",
     "友情点数": "<qt>用更常见的友情点数检查识图与弹窗流程：点击购买、弹窗出现后取消，成功后计数，不实际购买。开启购买友情点数时，本局跳过这项调试验证。</qt>",
-    "购买友情点数": "<qt>同时购买商店中的友情点数，每份 50 点、18,000 金币。额外金币不含在上方预计中；单独统计获得数量，不参与运势评价。</qt>",
+    "购买友情点数": ("<qt>同时购买商店中的友情点数，每份 50 点、18,000 金币。勾选后按每页约 %g%% 计入预计金币；单独统计获得数量，不参与运势评价。</qt>" %
+                   (FRIEND_EXPECTED_RATE * 100)),
     "运势百分比": "<qt>在运行界面的运势称号旁显示百分位，越高越欧；不是下一刷的出货率，不改变评价。</qt>",
     "识别自检": "<qt>进入秘密商店并检查当前画面的书签、奖牌和购买按钮，将结果写入日志；不购买、不刷新，进入商店时可能点击导航。</qt>",
 }
@@ -527,6 +528,9 @@ class ConfirmDialog(QtWidgets.QDialog):
         n = count
         gold_exp = int(round(n * (EXP_BOOKMARK / 100.0 * PRICE_BOOKMARK +
                                   EXP_MEDAL / 100.0 * PRICE_MEDAL)))
+        self._base_gold = gold_exp
+        self._friend_gold = int(round(n * FRIEND_EXPECTED_RATE * FRIEND_PRICE))
+        self._friend_points = int(round(n * FRIEND_EXPECTED_RATE * FRIEND_AMOUNT))
         bk_exp = n * EXP_BOOKMARK / 100.0
         md_exp = n * EXP_MEDAL / 100.0
 
@@ -579,6 +583,9 @@ class ConfirmDialog(QtWidgets.QDialog):
             amount = label(value, 17, color, 600)
             amount.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
             costs.addWidget(amount, index, 1)
+            if index == 1:
+                self.lbl_expected_gold = amount
+                self.lbl_gold_caption = key_label
         summary.addLayout(costs)
         lay.addLayout(summary)
         lay.addSpacing(20)
@@ -604,7 +611,15 @@ class ConfirmDialog(QtWidgets.QDialog):
             targets.addLayout(target, 1)
         lay.addLayout(targets)
         lay.addSpacing(12)
-        lay.addWidget(label("金币与产出为书签、奖牌的期望值，实际随刷取结果变化。", 11, C_DIM))
+        self.friend_estimate = label(
+            '<img src="%s" width="18" height="18"> 友情点数预计 <b>%s 点</b> · 金币 %s' %
+            ((paths.resource_root() / "gui/icons/friend.png").as_posix(),
+             format(self._friend_points, ","), format(self._friend_gold, ",")), 12, C_DIM)
+        self.friend_estimate.setToolTip("按每页约 %g%% 出现、每份 50 点和 18,000 金币估算。" %
+                                       (FRIEND_EXPECTED_RATE * 100))
+        self.friend_estimate.setContentsMargins(0, 0, 0, 6)
+        lay.addWidget(self.friend_estimate)
+        lay.addWidget(label("金币与产出为期望值，实际随刷取结果变化。", 11, C_DIM))
         lay.addSpacing(16)
         lay.addWidget(divider())
         lay.addSpacing(16)
@@ -623,10 +638,12 @@ class ConfirmDialog(QtWidgets.QDialog):
         self.var_buy_friend.setStyleSheet("QCheckBox { font-size:13px; color:#3A4150; }")
         friend_row.addWidget(self.var_buy_friend)
         friend_row.addStretch()
-        price = label("额外 %s 金币 / %d 点" % (format(FRIEND_PRICE, ","), FRIEND_AMOUNT), 12, C_DIM)
+        price = label("%s 金币 / %d 点" % (format(FRIEND_PRICE, ","), FRIEND_AMOUNT), 12, C_DIM)
         price.setToolTip(HOVER_HELP["购买友情点数"])
         friend_row.addWidget(price)
         lay.addLayout(friend_row)
+        self.var_buy_friend.toggled.connect(self._update_gold_estimate)
+        self._update_gold_estimate(self.var_buy_friend.isChecked())
         lay.addSpacing(24)
         row = QtWidgets.QHBoxLayout()
         row.setSpacing(10)
@@ -646,6 +663,18 @@ class ConfirmDialog(QtWidgets.QDialog):
         row.addWidget(b_cancel)
         row.addWidget(b_ok)
         lay.addLayout(row)
+
+    def _update_gold_estimate(self, enabled):
+        total = self._base_gold + (self._friend_gold if enabled else 0)
+        self.lbl_expected_gold.setText(format(total, ","))
+        tip = ("书签、奖牌预计金币 %s；友情点数预计金币 %s，按每页约 %g%% 估算。" %
+               (format(self._base_gold, ","), format(self._friend_gold, ","), FRIEND_EXPECTED_RATE * 100) if enabled else
+               "按书签和奖牌的参考出现率及购买单价估算。")
+        self.lbl_expected_gold.setToolTip(tip)
+        self.lbl_gold_caption.setToolTip(tip)
+        self.friend_estimate.setVisible(bool(enabled))
+        if self.isVisible():
+            self.adjustSize()
 
     @property
     def fast_mode_result(self):
@@ -2216,7 +2245,7 @@ class App(QtWidgets.QMainWindow):
         dialog.setIcon(QtWidgets.QMessageBox.Warning)
         dialog.setText("你勾选了“购买友情点数”。")
         dialog.setInformativeText("友情点数通常不需要专门刷取，购买会额外消耗大量金币。\n\n"
-                                  "每份 50 点需要 18,000 金币，额外消耗不包含在上方金币预计中。\n\n"
+                                  "每份 50 点需要 18,000 金币。\n\n"
                                   "确认仍需要刷取友情点数吗？")
         cancel = dialog.addButton("返回检查", QtWidgets.QMessageBox.RejectRole)
         proceed = dialog.addButton("仍然刷取", QtWidgets.QMessageBox.AcceptRole)

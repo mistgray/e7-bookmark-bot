@@ -243,6 +243,7 @@ class PreferenceTests(unittest.TestCase):
                 def respond(dialog):
                     self.assertEqual(dialog.defaultButton().text(), '返回检查')
                     self.assertIn('大量金币', dialog.informativeText())
+                    self.assertNotIn('不包含', dialog.informativeText())
                     chosen = next(button for button in dialog.buttons()
                                   if button.text() == ('仍然刷取' if proceed else '返回检查'))
                     chosen.click()
@@ -264,6 +265,35 @@ class PreferenceTests(unittest.TestCase):
                     self.assertIn('friend.png', label.text())
         finally:
             self._close(win)
+
+    def test_start_budget_adds_friendship_only_while_checked_and_restores_the_base_on_uncheck(self):
+        for count, base, extra, points in ((1, 10160, 12960, 36),
+                                           (100, 1016000, 1296000, 3600),
+                                           (500, 5080000, 6480000, 18000)):
+            with self.subTest(count=count):
+                dialog = gui.ConfirmDialog(None, count)
+                try:
+                    self.assertEqual(dialog.lbl_expected_gold.text(), format(base, ','))
+                    self.assertTrue(dialog.friend_estimate.isHidden())
+                    dialog.var_buy_friend.setChecked(True)
+                    self.assertEqual(dialog.lbl_expected_gold.text(), format(base + extra, ','))
+                    self.assertFalse(dialog.friend_estimate.isHidden())
+                    self.assertIn(format(extra, ','), dialog.friend_estimate.text())
+                    self.assertIn(format(points, ',') + ' 点', dialog.friend_estimate.text())
+                    self.assertIn('72%', dialog.lbl_expected_gold.toolTip())
+                    dialog.var_buy_friend.setChecked(False)
+                    self.assertEqual(dialog.lbl_expected_gold.text(), format(base, ','))
+                    self.assertTrue(dialog.friend_estimate.isHidden())
+                finally:
+                    dialog.close()
+
+    def test_start_budget_can_initialize_a_checked_preview_without_missing_friend_cost(self):
+        dialog = gui.ConfirmDialog(None, 100, buy_friend=True)
+        try:
+            self.assertEqual(dialog.lbl_expected_gold.text(), '2,312,000')
+            self.assertFalse(dialog.friend_estimate.isHidden())
+        finally:
+            dialog.close()
 
 
 if __name__ == "__main__":
