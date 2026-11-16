@@ -89,8 +89,7 @@ HELP = {
              "短局降低奖牌影响，长期两项趋于平衡。综合百分位可能高于或低于两个单项。<br><br>"
              "基准为每刷书签 4%、奖牌 1%，按两项独立的模型计算。"
              "25 刷前不评级，25～49 刷提示样本较少；显示值取整到 1%～99%。<br><br>"
-             "可在「调试选项 → 运势显示百分比」中开启数字显示。<br><br>"
-             "这描述本局已经发生的结果，不预测下一次出货。"),
+             "可在「设置 → 运势显示百分比」中开启数字显示。"),
 }
 
 # 简单机制直接悬浮在原控件上阅读，不增加说明图标。
@@ -1202,10 +1201,11 @@ class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, parent, cfg):
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.setFixedSize(560, 555)
+        self.setFixedSize(560, 585)
         self.mumu_dir_result = cfg.get("mumu_dir", "")
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
+        self.show_luck_pct_result = bool(cfg.get("show_luck_pct", False))
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 16)
         lay.setSpacing(10)
@@ -1242,7 +1242,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._check()
 
         lay.addSpacing(6)
-        s2 = QtWidgets.QLabel("运行")
+        s2 = QtWidgets.QLabel("运行与显示")
         s2.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s2)
         self.var_auto_compact = QtWidgets.QCheckBox("开始刷取后自动切换到简洁模式")
@@ -1253,6 +1253,10 @@ class SettingsDialog(QtWidgets.QDialog):
         self.var_start_compact.setChecked(self.start_compact_result)
         self.var_start_compact.setToolTip(HOVER_HELP["启动简洁"])
         lay.addWidget(self.var_start_compact)
+        self.var_luck_pct = QtWidgets.QCheckBox("运势显示百分比")
+        self.var_luck_pct.setChecked(self.show_luck_pct_result)
+        self.var_luck_pct.setToolTip(HOVER_HELP["运势百分比"])
+        lay.addWidget(self.var_luck_pct)
 
         lay.addSpacing(6)
         s3 = QtWidgets.QLabel("日志与数据")
@@ -1275,7 +1279,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_clear_logs.setFixedHeight(34)
         self.btn_clear_logs.setEnabled(getattr(parent, "_store", None) is not None and
                                       not getattr(parent, "_is_running", False))
-        self.btn_clear_logs.setToolTip("运行结束后可清理。刷取历史保留，清理前会显示文件数量和大小。")
+        self.btn_clear_logs.setToolTip("运行结束后可清理；保留刷取历史。")
         if parent is not None:
             self.btn_clear_logs.clicked.connect(parent._clear_logs)
         cleanup_row.addWidget(self.btn_clear_logs)
@@ -1336,6 +1340,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.mumu_dir_result = self.ent_mumu.text().strip()
         self.auto_compact_result = self.var_auto_compact.isChecked()
         self.start_compact_result = self.var_start_compact.isChecked()
+        self.show_luck_pct_result = self.var_luck_pct.isChecked()
         self.accept()
 
 
@@ -1714,9 +1719,6 @@ class App(QtWidgets.QMainWindow):
         self.var_ref = QtWidgets.QCheckBox("计数友情点数 (购买→取消)")
         self.var_ref.setToolTip(HOVER_HELP["友情点数"])
         dbg.addWidget(self.var_ref)
-        self.var_pct = QtWidgets.QCheckBox("运势显示百分比")
-        self.var_pct.setToolTip(HOVER_HELP["运势百分比"])
-        dbg.addWidget(self.var_pct)
         row_test = QtWidgets.QHBoxLayout()
         row_test.setSpacing(8)
         self.btn_test_luck = FeedbackButton("测试运势")
@@ -1920,11 +1922,11 @@ class App(QtWidgets.QMainWindow):
             self._cfg["mumu_dir"] = dlg.mumu_dir_result
             self._cfg["auto_compact"] = dlg.auto_compact_result
             self._cfg["start_compact"] = dlg.start_compact_result
+            self._cfg["show_luck_pct"] = dlg.show_luck_pct_result
             save_config(self._cfg)
-            self._append_log("[ok] 设置已保存: mumu_dir=%s · 自动简洁=%s · 启动简洁=%s"
-                             % (dlg.mumu_dir_result or "自动搜索",
-                                "开" if dlg.auto_compact_result else "关",
-                                "开" if dlg.start_compact_result else "关"))
+            if getattr(self, "_last_luck", None) is not None:
+                self._display_luck(self._last_luck)
+            self._append_log("[ok] 设置已保存")
 
     def _apply_startup_mode(self):
         if self._cfg.get("onboarded") and self._cfg.get("start_compact") and not self._compact:
@@ -2457,19 +2459,29 @@ class App(QtWidgets.QMainWindow):
         self.lbl_prog_sub.setText("%.1f 分钟" % ((time.time() - s.t0) / 60))
         self.progress_c.set_progress(n, target)
         lk = luck(n, bk, md)
+        self._display_luck(lk)
+        # 简洁模式状态行 (图标纵向排布)
+        self.lbl_c_prog.setText("%d/%d" % (n, target))
+        self.lbl_c_gem.setText(str(s.spent_diamond))
+        self.lbl_c_gold.setText(format(s.spent_gold, ","))
+        self.lbl_c_md.setText(("%d 抽 (%.1f%%)" % (md, md * 100.0 / n)) if n else "%d 抽" % md)
+        self.lbl_c_bk.setText(("%d 抽 (%.1f%%)" % (bk, bk * 100.0 / n)) if n else "%d 抽" % bk)
+
+    def _display_luck(self, lk):
+        self._last_luck = lk
         self.lbl_luck_gate.setText(lk["gate"])
         for label in (self.lbl_luck, self.lbl_c_luck):
             label.set_extreme(lk["tier"] if lk["rated"] else "")
         if lk["rated"]:
             # 档位文本为主体 (大/粗/带色); 百分位小字括号仅在「运势显示百分比」开启时出现
             pct_s = ('<span style="font-size:11px; color:#9AA0AC;"> (%s)</span>'
-                     % fmt_pct(lk["pct"])) if self.var_pct.isChecked() else ""
+                     % fmt_pct(lk["pct"])) if self._cfg.get("show_luck_pct", False) else ""
             self.lbl_luck.setText(
                 '<span style="font-size:17px; font-weight:700; color:%s;">%s</span>%s'
                 % (lk["color"], lk["tier"], pct_s))
             self.lbl_luck_sub.setText("")
             cpct = (' <span style="font-size:10px; color:#9AA0AC;">(%s)</span>'
-                    % fmt_pct(lk["pct"])) if self.var_pct.isChecked() else ""
+                    % fmt_pct(lk["pct"])) if self._cfg.get("show_luck_pct", False) else ""
             self.lbl_c_luck.setText(
                 '<span style="font-size:14px; font-weight:700; color:%s;">%s</span>%s'
                 % (lk["color"], lk["tier"], cpct))
@@ -2478,12 +2490,6 @@ class App(QtWidgets.QMainWindow):
             self.lbl_luck_sub.setText("")
             self.lbl_c_luck.setText("样本过少")
             self.lbl_c_luck.setStyleSheet("color:#9AA0AC;")
-        # 简洁模式状态行 (图标纵向排布)
-        self.lbl_c_prog.setText("%d/%d" % (n, target))
-        self.lbl_c_gem.setText(str(s.spent_diamond))
-        self.lbl_c_gold.setText(format(s.spent_gold, ","))
-        self.lbl_c_md.setText(("%d 抽 (%.1f%%)" % (md, md * 100.0 / n)) if n else "%d 抽" % md)
-        self.lbl_c_bk.setText(("%d 抽 (%.1f%%)" % (bk, bk * 100.0 / n)) if n else "%d 抽" % bk)
 
     # ------------------------------------------------------------ 结束/环境
 
@@ -2593,10 +2599,10 @@ def selftest():
     _selftest_log("App ready")
     assert len(win.findChildren(InfoButton)) == 2, "仅在完整界面与简洁模式保留运势说明图标"
     assert win.var_ref.toolTip() == HOVER_HELP["友情点数"]
-    assert win.var_pct.toolTip() == HOVER_HELP["运势百分比"]
     assert win.btn_dry.toolTip() == HOVER_HELP["识别自检"]
     assert win.btn_history.accessibleName() == "刷取历史", "历史入口缺失"
     settings = SettingsDialog(win, {"start_compact": True, "auto_compact": False})
+    assert settings.var_luck_pct.toolTip() == HOVER_HELP["运势百分比"]
     assert settings.var_start_compact.isChecked() and not settings.var_auto_compact.isChecked()
     settings._save()
     confirm = ConfirmDialog(win, 100)

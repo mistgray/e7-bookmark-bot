@@ -49,16 +49,19 @@ class PreferenceTests(unittest.TestCase):
         finally:
             self._close(win)
 
-    def test_settings_saves_two_independent_preferences(self):
+    def test_settings_saves_independent_running_and_display_preferences(self):
         dialog = gui.SettingsDialog(None, {"auto_compact": True, "start_compact": False})
         try:
             self.assertTrue(dialog.var_auto_compact.isChecked())
             self.assertFalse(dialog.var_start_compact.isChecked())
+            self.assertFalse(dialog.var_luck_pct.isChecked())
             dialog.var_auto_compact.setChecked(False)
             dialog.var_start_compact.setChecked(True)
+            dialog.var_luck_pct.setChecked(True)
             dialog._save()
             self.assertFalse(dialog.auto_compact_result)
             self.assertTrue(dialog.start_compact_result)
+            self.assertTrue(dialog.show_luck_pct_result)
             self.assertEqual(dialog.result(), QtWidgets.QDialog.Accepted)
         finally:
             dialog.close()
@@ -81,6 +84,7 @@ class PreferenceTests(unittest.TestCase):
             mumu_dir_result = "selected-path"
             auto_compact_result = False
             start_compact_result = True
+            show_luck_pct_result = True
 
             def __init__(self, *args):
                 pass
@@ -99,7 +103,40 @@ class PreferenceTests(unittest.TestCase):
             self.assertTrue(saved[0]["start_compact"])
             self.assertFalse(saved[0]["auto_compact"])
             self.assertFalse(saved[0]["fast_mode"])
+            self.assertTrue(saved[0]["show_luck_pct"])
             self.assertFalse(win._compact)
+        finally:
+            self._close(win)
+
+    def test_saved_percentage_preference_updates_both_last_result_labels_immediately(self):
+        class SavedSettings:
+            mumu_dir_result = ''
+            auto_compact_result = False
+            start_compact_result = False
+            show_luck_pct_result = True
+
+            def __init__(self, *args):
+                pass
+
+            def exec(self):
+                return QtWidgets.QDialog.Accepted
+
+        win = gui.App(selftest=True)
+        win._cfg = {'show_luck_pct': False}
+        try:
+            win._update_stats({'refreshes': 100, 'found': {'mul_誓约书签': 4, 'mul_神秘奖牌': 1}})
+            self.assertNotIn('%', win.lbl_luck.text())
+            with patch.object(gui, 'SettingsDialog', SavedSettings), patch.object(gui, 'save_config') as saved:
+                win._open_settings()
+            self.assertTrue(saved.call_args.args[0]['show_luck_pct'])
+            for label in (win.lbl_luck, win.lbl_c_luck):
+                self.assertIn('%', label.text())
+            logs = win.txt_log.toPlainText()
+            self.assertIn('[ok] 设置已保存', logs)
+            self.assertNotIn('mumu_dir=', logs)
+            dialog = gui.SettingsDialog(None, win._cfg)
+            self.assertTrue(dialog.var_luck_pct.isChecked())
+            dialog.close()
         finally:
             self._close(win)
 

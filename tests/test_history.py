@@ -84,10 +84,88 @@ class HistoryTests(unittest.TestCase):
             reopened.close()
         dialog = gui.HistoryDialog(None, self.store)
         try:
-            self.assertIn('100 点', dialog.friendship.text())
+            self.assertFalse(any('友情点数' in label.text()
+                                 for label in dialog.summary_page.findChildren(QtWidgets.QLabel)))
             dialog.show_record(session.id)
             self.assertTrue(any('100 点' in label.text()
                                 for label in dialog.detail_panel.findChildren(QtWidgets.QLabel)))
+        finally:
+            dialog.close()
+
+    def test_delete_confirmation_can_cancel_and_success_refreshes_summary_and_trend(self):
+        first = self.run_record(100, 4, 1)
+        second = self.run_record(200, 8, 2)
+        dialog = gui.HistoryDialog(None, self.store)
+        try:
+            dialog.show_record(first.id)
+            self.assertTrue(dialog.btn_delete.isEnabled())
+            with patch.object(dialog, '_confirm_delete', return_value=False):
+                dialog.btn_delete.click()
+            self.assertIsNotNone(self.store.history_record(first.id))
+            self.assertEqual(dialog._selected_id, first.id)
+            with patch.object(dialog, '_confirm_delete', return_value=True):
+                dialog.btn_delete.click()
+            self.assertIsNone(self.store.history_record(first.id))
+            self.assertFalse(first.log_path.exists())
+            self.assertTrue(second.log_path.exists())
+            self.assertEqual(dialog.record_list.count(), 1)
+            self.assertEqual(dialog.values['refreshes'].text(), '200 次')
+            self.assertEqual([point['id'] for point in dialog.chart.points], [second.id])
+            self.assertIs(dialog.stack.currentWidget(), dialog.summary_page)
+            self.assertIsNone(dialog.detail_panel)
+        finally:
+            dialog.close()
+
+    def test_deleting_the_only_record_on_last_page_returns_to_a_valid_page(self):
+        sessions = [self.run_record() for _ in range(3)]
+        dialog = gui.HistoryDialog(None, self.store)
+        dialog.PAGE_SIZE = 2
+        try:
+            dialog.reload()
+            dialog._turn_page(1)
+            self.assertEqual(dialog._page, 1)
+            record = dialog.record_list.item(0).data(gui.QtCore.Qt.UserRole)
+            dialog.show_record(record['id'])
+            with patch.object(dialog, '_confirm_delete', return_value=True):
+                dialog.btn_delete.click()
+            self.assertEqual(dialog._page, 0)
+            self.assertEqual(dialog.record_list.count(), 2)
+            self.assertIs(dialog.stack.currentWidget(), dialog.summary_page)
+        finally:
+            dialog.close()
+
+    def test_delete_failure_retains_detail_and_reports_failure(self):
+        session = self.run_record()
+        dialog = gui.HistoryDialog(None, self.store)
+        try:
+            dialog.show_record(session.id)
+            with patch.object(dialog, '_confirm_delete', return_value=True), \
+                 patch.object(gui.QtWidgets.QMessageBox, 'warning') as warning, \
+                 patch.object(self.store, 'delete_history', side_effect=PermissionError('file in use')):
+                dialog.btn_delete.click()
+            self.assertIn('记录已保留', warning.call_args.args[2])
+            self.assertEqual(dialog._selected_id, session.id)
+            self.assertIs(dialog.stack.currentWidget(), dialog.detail_page)
+            self.assertTrue(session.log_path.exists())
+        finally:
+            dialog.close()
+
+    def test_delete_warning_defaults_to_cancel_and_requires_explicit_delete(self):
+        session = self.run_record()
+        dialog = gui.HistoryDialog(None, self.store)
+        record = self.store.history_record(session.id)
+        try:
+            for confirmed in (False, True):
+                def respond(message):
+                    self.assertEqual(message.defaultButton().text(), '取消')
+                    self.assertIn('无法恢复', message.informativeText())
+                    button = next(button for button in message.buttons()
+                                  if button.text() == ('删除记录' if confirmed else '取消'))
+                    button.click()
+                    return 0
+                with self.subTest(confirmed=confirmed), patch.object(QtWidgets.QMessageBox, 'exec', respond):
+                    self.assertEqual(dialog._confirm_delete(record), confirmed)
+                self.assertTrue(session.log_path.exists())
         finally:
             dialog.close()
 

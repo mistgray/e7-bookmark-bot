@@ -122,7 +122,15 @@ class HistoryDelegate(QtWidgets.QStyledItemDelegate):
         font.setPixelSize(12)
         font.setBold(False)
         painter.setFont(font)
-        painter.setPen(QtGui.QColor("#7C8494"))
+        if record["status"] == "interrupted":
+            status_color = "#B08748"
+        elif record["status"] == "failed" or record.get("error"):
+            status_color = "#C46A70"
+        elif record["mode"] == "simulation":
+            status_color = "#5B85B4"
+        else:
+            status_color = "#6E917F"
+        painter.setPen(QtGui.QColor(status_color))
         status = ("模拟" + (" · " + record_status(record) if record["status"] not in ("completed", "stopped") or record.get("error") else "")) if record["mode"] == "simulation" else record_status(record)
         painter.drawText(rect.adjusted(12, 36, -12, -25), QtCore.Qt.AlignRight | QtCore.Qt.AlignTop, status)
         rating = record_evaluation(record)[0]["total"]
@@ -136,8 +144,8 @@ class HistoryDelegate(QtWidgets.QStyledItemDelegate):
 
 
 class LuckChart(QtWidgets.QWidget):
-    BANDS = ((85, 100, "#FFF0D4"), (60, 85, "#FFF8EB"), (40, 60, "#F6F6F7"),
-             (15, 40, "#EAF2FB"), (0, 15, "#E7EAF8"))
+    BANDS = ((85, 100, "#FFF3DE"), (60, 85, "#FFF8EB"), (40, 60, "#F6F6F7"),
+             (15, 40, "#EAF2FB"), (0, 15, "#E9EDF9"))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -390,6 +398,17 @@ class HistoryDialog(QtWidgets.QDialog):
         self.detail_layout = QtWidgets.QVBoxLayout(self.detail_page)
         self.detail_layout.setContentsMargins(0, 0, 0, 0)
         self.detail_layout.setAlignment(QtCore.Qt.AlignTop)
+        self.btn_delete = FeedbackButton("删除本局记录")
+        self.btn_delete.setObjectName("ghost")
+        self.btn_delete.setFixedHeight(32)
+        self.btn_delete.setStyleSheet("QPushButton { color:#B5656C; padding:4px 12px; }"
+                                     "QPushButton:hover { background:#FFF1F2; color:#B04C56; }")
+        self.btn_delete.setEnabled(False)
+        self.btn_delete.clicked.connect(self._delete_selected)
+        footer = QtWidgets.QHBoxLayout()
+        footer.addStretch(1)
+        footer.addWidget(self.btn_delete)
+        self.detail_layout.addLayout(footer)
         self.detail_panel = None
         self.stack.addWidget(self.summary_page)
         self.stack.addWidget(self.detail_page)
@@ -493,10 +512,6 @@ class HistoryDialog(QtWidgets.QDialog):
             cell.addWidget(note)
             metrics.addLayout(cell, index // 3, index % 3)
         layout.addLayout(metrics)
-        self.friendship = QtWidgets.QLabel()
-        self.friendship.setStyleSheet("font-size:15px; color:#39865A;")
-        self.friendship.hide()
-        layout.addWidget(self.friendship)
         layout.addStretch(1)
         self.period.currentIndexChanged.connect(self._change_filter)
         self.simulation.toggled.connect(self._change_filter)
@@ -538,12 +553,61 @@ class HistoryDialog(QtWidgets.QDialog):
                 self.detail_panel.hide()
                 self.detail_panel.deleteLater()
             self.detail_panel = panel
-            self.detail_layout.addWidget(panel)
+            self.detail_layout.insertWidget(0, panel)
             self._selected_id = run_id
+            self.btn_delete.setEnabled(record['status'] != 'running')
             self.btn_summary.setChecked(False)
             self.stack.setCurrentWidget(self.detail_page)
         except Exception as error:
             self.notice.setText("详情读取失败：%s" % error)
+
+    def _delete_selected(self):
+        run_id = self._selected_id
+        if run_id is None:
+            return
+        try:
+            record = self._store.history_record(run_id)
+        except Exception as error:
+            QtWidgets.QMessageBox.warning(self, "读取失败", "未删除记录，请稍后重试。\n\n%s" % error)
+            return
+        if record is None:
+            self._selected_id = None
+            self.reload()
+            return
+        if record['status'] == 'running':
+            QtWidgets.QMessageBox.warning(self, "无法删除", "运行中的刷取记录不能删除，请结束任务后重试。")
+            return
+        if not self._confirm_delete(record):
+            return
+        try:
+            self._store.delete_history(run_id)
+        except Exception as error:
+            QtWidgets.QMessageBox.warning(
+                self, "删除未完成", "记录已保留；部分日志可能已清理，请稍后重试。\n\n%s" % error)
+            return
+        self._selected_id = None
+        if self.detail_panel is not None:
+            self.detail_layout.removeWidget(self.detail_panel)
+            self.detail_panel.hide()
+            self.detail_panel.deleteLater()
+            self.detail_panel = None
+        self.reload()
+        self.notice.setText("已删除该局记录及关联日志。")
+
+    def _confirm_delete(self, record):
+        dialog = QtWidgets.QMessageBox(self)
+        dialog.setWindowTitle("删除本局记录")
+        dialog.setIcon(QtWidgets.QMessageBox.Warning)
+        dialog.setText("删除 %s 的 %s 刷记录？" %
+                       (time_text(record['started_at']), format(record['refreshes'], ',')))
+        dialog.setInformativeText("同时删除本局日志、耗时记录\n及故障截图。\n\n此操作无法恢复。")
+        cancel = dialog.addButton("取消", QtWidgets.QMessageBox.RejectRole)
+        delete = dialog.addButton("删除记录", QtWidgets.QMessageBox.DestructiveRole)
+        delete.setObjectName("danger")
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
+        dialog.exec()
+        return dialog.clickedButton() is delete
 
     @staticmethod
     def _set_rating(label, rating):
@@ -592,10 +656,6 @@ class HistoryDialog(QtWidgets.QDialog):
                                          (format(summary[key], ","), rate_text(summary[key], summary["refreshes"])))
                 self.values[key].setToolTip("实际产出率 = 抽数 ÷ 刷取次数；期望产出率 %s。" % expected)
             self.values["minutes"].setText("%.1f 分钟" % summary["minutes"])
-            icon = (paths.resource_root() / "gui/icons/friend.png").as_posix()
-            self.friendship.setText('<img src="%s" width="20" height="20"> 友情点数  <b>%s 点</b>' %
-                                    (icon, format(summary["friendship"], ",")))
-            self.friendship.setVisible(summary["friendship"] > 0)
             for key, multiplier in (("bookmarks", 5), ("medals", 50)):
                 self.values[key + "_note"].setText("%s 个" % format(summary[key] * multiplier, ","))
             for key in ("refreshes", "diamonds", "gold", "minutes"):

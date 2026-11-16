@@ -284,7 +284,7 @@ class BookmarkBot:
                     self._fast_resumed_at = self.stats.refreshes
                     self.log("[ok] 商店与天空石数量已核对，快速刷取已重新开启")
                 else:
-                    self.log("[ok] 快速刷取已开启；发现目标后等待并重新确认再购买")
+                    self.log("[ok] 快速刷取已开启")
                 return True
             self.log("[!] 快速刷取%s未成功，本局继续使用普通模式" % (
                 "重新开启" if recovering else "开启"))
@@ -774,7 +774,7 @@ class BookmarkBot:
             self._pause(4.0)
             return True
         if page == 'shop':
-            self.log("[nav] 已到达秘密商店，交回商品扫描准备")
+            self.log("[nav] 已到达秘密商店，准备扫描商品")
             return True
         return None
 

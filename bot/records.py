@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -15,7 +16,7 @@ from pathlib import Path
 from . import paths
 from .luck import luck, luck_single
 
-APP_VERSION = "v3.14.3"
+APP_VERSION = "v3.14.4"
 LUCK_VERSION = "sample-adjusted-binomial-v1"
 
 
@@ -247,6 +248,89 @@ class DataStore:
             row = self.connection.execute("SELECT * FROM runs WHERE id=? AND mode IN ('real','simulation')",
                                           (run_id,)).fetchone()
         return dict(row) if row else None
+
+    def _history_path(self, relative):
+        """单局删除只接受数据目录内部的普通路径，不跟随链接或目录联接。"""
+        relative = Path(relative)
+        if relative.is_absolute() or relative.drive or '..' in relative.parts or not relative.parts:
+            raise ValueError("本局日志路径不正确，未删除记录")
+        root = self.root.resolve()
+        current = root
+        for part in relative.parts:
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                continue
+            if current.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise ValueError("本局日志包含文件链接，未删除记录")
+        current.resolve().relative_to(root)
+        return current
+
+    def _history_artifacts(self, record):
+        run_id = record['id']
+        if not re.fullmatch(r'\d{8}-\d{6}-[0-9a-f]{8}', run_id):
+            raise ValueError("本局编号不正确，未删除记录")
+        relative = Path(record['log_path'])
+        if (not relative.parts or relative.parts[0].lower() != 'logs' or
+                relative.name.casefold() != (run_id + '.log').casefold()):
+            raise ValueError("本局日志路径与记录不对应，未删除记录")
+        files, directories = [], []
+        for name in (relative, relative.with_suffix('.performance.json')):
+            file = self._history_path(name)
+            if file.exists():
+                if not file.is_file() or file == self.app_log.resolve():
+                    raise ValueError("本局日志不是可删除的单局文件")
+                files.append(file)
+        diagnostic = self._history_path(Path('diagnostics') / run_id)
+        pending = [diagnostic] if diagnostic.exists() else []
+        while pending:
+            directory = pending.pop()
+            if not directory.is_dir():
+                raise ValueError("本局故障报告目录不正确，未删除记录")
+            directories.append(directory)
+            for child in sorted(directory.iterdir()):
+                child = self._history_path(child.relative_to(self.root.resolve()))
+                if child.is_dir():
+                    pending.append(child)
+                elif child.is_file():
+                    files.append(child)
+                else:
+                    raise ValueError("本局故障报告包含无法删除的文件类型")
+        return files, directories
+
+    def delete_history(self, run_id, remove=None):
+        """删除已结束的一局及其文件；文件清理失败时保留历史和购买明细供重试。"""
+        with self.lock:
+            self.connection.execute('BEGIN IMMEDIATE')
+            try:
+                row = self.connection.execute(
+                    "SELECT * FROM runs WHERE id=? AND mode IN ('real','simulation')", (run_id,)).fetchone()
+                if row is None:
+                    self.connection.rollback()
+                    return False
+                if row['status'] == 'running':
+                    raise ValueError("运行中的刷取记录不能删除，请结束任务后重试")
+                files, directories = self._history_artifacts(dict(row))
+                for file in files:
+                    file = self._history_path(file.relative_to(self.root.resolve()))
+                    try:
+                        (remove or Path.unlink)(file)
+                    except FileNotFoundError:
+                        pass
+                for directory in reversed(directories):
+                    directory = self._history_path(directory.relative_to(self.root.resolve()))
+                    try:
+                        directory.rmdir()
+                    except FileNotFoundError:
+                        pass
+                self.connection.execute('DELETE FROM purchases WHERE run_id=?', (run_id,))
+                self.connection.execute('DELETE FROM runs WHERE id=?', (run_id,))
+                self.connection.commit()
+                return True
+            except BaseException:
+                self.connection.rollback()
+                raise
 
     def close(self):
         with self.lock:
