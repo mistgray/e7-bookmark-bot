@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6 import QtWidgets
+from PySide6 import QtWidgets, QtTest
 from bot.records import DataStore
 from bot.history import evaluate, record_evaluation, record_stats
 from bot.items import FRIEND_TARGET
@@ -330,6 +330,75 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(win.geometry(), geometry)
         finally:
             win.close()
+
+    def test_history_caption_is_clickable_and_log_folder_has_its_own_entry(self):
+        win = gui.App(selftest=True)
+        win._store = self.store
+        win.resize(880, 560)
+        win.show()
+        self.app.processEvents()
+        try:
+            caption = next(label for label in win.btn_history.findChildren(QtWidgets.QLabel)
+                           if label.text() == "刷取历史")
+            self.assertGreaterEqual(caption.width(), caption.sizeHint().width())
+            click = win.mapFromGlobal(caption.mapToGlobal(caption.rect().center()))
+            QtTest.QTest.mouseClick(win.windowHandle(), gui.QtCore.Qt.LeftButton,
+                                   gui.QtCore.Qt.NoModifier, click)
+            self.assertIs(win.stack.currentWidget(), win._history_page)
+            win._return_to_shop()
+            self.assertIsNot(win.btn_logs.parentWidget(), win.btn_history.parentWidget())
+            with patch.object(gui.QtGui.QDesktopServices, "openUrl", return_value=True) as opened:
+                win.btn_logs.click()
+            self.assertEqual(Path(opened.call_args[0][0].toLocalFile()), self.store.root / 'logs')
+        finally:
+            win.close()
+
+    def test_settlement_keeps_per_item_rates_units_costs_and_optional_friendship(self):
+        stats = dict(refreshes=1000, found={'mul_誓约书签': 48, 'mul_神秘奖牌': 6},
+                     spent_diamond=3000, spent_gold=10512000, minutes=47.0)
+        for enabled in (False, True):
+            with self.subTest(friendship=enabled):
+                stats['buy_friend'] = enabled
+                panel = gui.SettlementPanel(None, stats)
+                try:
+                    metrics = {metric.caption.text(): metric for metric in panel.findChildren(gui.ResultMetric)}
+                    for caption, draws, units, actual, expected in (
+                            ('誓约书签', '48', '240', '4.80%', '4%'),
+                            ('神秘奖牌', '6', '300', '0.60%', '1%')):
+                        self.assertIn(draws, metrics[caption].value.text())
+                        self.assertIn(units + ' 个', metrics[caption].value.text())
+                        self.assertIn(actual, metrics[caption].note.text())
+                        self.assertIn('期望 ' + expected, metrics[caption].note.text())
+                    for caption, value in (('天空石消耗', '3,000'), ('金币消耗', '10,512,000'), ('运行时长', '47.0 分钟')):
+                        self.assertEqual(metrics[caption].value.text(), value)
+                    labels = [label.text() for label in panel.findChildren(QtWidgets.QLabel)]
+                    self.assertEqual('友情点数' in labels, enabled)
+                    if enabled:
+                        self.assertIn('0 点', labels)
+                finally:
+                    panel.close()
+
+    def test_settlement_large_values_and_extreme_titles_remain_fully_readable(self):
+        for n, bk, md, friends in ((500000, 25000, 5000, 360000), (500, 0, 0, 0)):
+            stats = dict(refreshes=n, found={'mul_誓约书签': bk, 'mul_神秘奖牌': md, FRIEND_TARGET: friends},
+                         spent_diamond=n * 3, spent_gold=bk * 184000 + md * 280000 + friends * 18000,
+                         minutes=n * .047, buy_friend=bool(friends))
+            with self.subTest(refreshes=n), patch.object(gui.SettlementDialog, 'exec', return_value=0):
+                dialog = gui.SettlementDialog(None, stats)
+                dialog.show()
+                self.app.processEvents()
+                try:
+                    panel = dialog.findChild(gui.SettlementPanel)
+                    for metric in panel.findChildren(gui.ResultMetric):
+                        for label in (metric.value, metric.note):
+                            if not label.isHidden():
+                                self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+                    overall = panel.findChild(gui.LuckLabel)
+                    self.assertIn(overall._extreme, ('超级大欧皇', '超级大非酋'))
+                    self.assertLessEqual(overall.fontMetrics().horizontalAdvance(overall.text()), overall.contentsRect().width())
+                    self.assertGreaterEqual(panel.height(), panel.heightForWidth(panel.width()))
+                finally:
+                    dialog.close()
 
     def test_embedded_history_does_not_enlarge_compact_mode(self):
         win = gui.App(selftest=True)

@@ -18,6 +18,42 @@ def item_icon(name, size=22, parent=None):
     return label
 
 
+class ResultMetric(QtWidgets.QWidget):
+    """结果数字及其说明，共用于结算、历史详情与汇总。"""
+
+    def __init__(self, caption, icon=None, primary=False, color="#232833", parent=None):
+        super().__init__(parent)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        self.setMinimumWidth(1)
+        self.column = QtWidgets.QVBoxLayout(self)
+        self.column.setContentsMargins(0, 0, 0, 0)
+        self.column.setSpacing(6)
+        heading = QtWidgets.QHBoxLayout()
+        heading.setSpacing(6)
+        if icon:
+            image = item_icon(icon, 22 if primary else 16, self)
+            if image is not None:
+                heading.addWidget(image)
+        self.caption = QtWidgets.QLabel(caption)
+        self.caption.setStyleSheet("font-size:%dpx; font-weight:%d; color:#697487;" %
+                                  (14 if primary else 12, 600 if primary else 400))
+        self.caption.setMinimumHeight(22 if primary else 16)
+        heading.addWidget(self.caption)
+        heading.addStretch(1)
+        self.column.addLayout(heading)
+        self.value = QtWidgets.QLabel("—")
+        self.value.setStyleSheet("font-size:%dpx; font-weight:600; color:%s;" % (28 if primary else 17, color))
+        self.value.setWordWrap(True)
+        if primary:
+            self.value.setMinimumHeight(40)
+        self.column.addWidget(self.value)
+        self.note = QtWidgets.QLabel()
+        self.note.setStyleSheet("font-size:12px; color:#8792A2;")
+        self.note.setWordWrap(True)
+        self.column.addWidget(self.note)
+        self.column.addStretch(1)
+
+
 def format_size(size):
     unit, divisor = ("MiB", 1048576) if size >= 1048576 else ("KiB", 1024) if size >= 1024 else ("B", 1)
     return "%.2f %s" % (size / divisor, unit)
@@ -114,7 +150,7 @@ class HistoryDelegate(QtWidgets.QStyledItemDelegate):
         painter.setFont(font)
         painter.setPen(QtGui.QColor("#697487"))
         painter.drawText(QtCore.QRect(left, rect.top() + 9, rect.width() - 24, 18), time_text(record["started_at"]))
-        font.setPixelSize(16)
+        font.setPixelSize(18)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QtGui.QColor("#232833"))
@@ -421,7 +457,6 @@ class HistoryPage(QtWidgets.QWidget):
         self.detail_page = QtWidgets.QWidget()
         self.detail_layout = QtWidgets.QVBoxLayout(self.detail_page)
         self.detail_layout.setContentsMargins(0, 0, 0, 0)
-        self.detail_layout.setAlignment(QtCore.Qt.AlignTop)
         self.btn_delete = FeedbackButton("删除本局记录")
         self.btn_delete.setObjectName("ghost")
         self.btn_delete.setFixedHeight(32)
@@ -433,6 +468,7 @@ class HistoryPage(QtWidgets.QWidget):
         footer.addStretch(1)
         footer.addWidget(self.btn_delete)
         self.detail_layout.addLayout(footer)
+        self.detail_layout.addStretch(1)
         self.detail_panel = None
         self.stack.addWidget(self.summary_page)
         self.stack.addWidget(self.detail_page)
@@ -455,13 +491,30 @@ class HistoryPage(QtWidgets.QWidget):
         self.summary_note.setToolTip("汇总当前筛选范围内正常完成或主动停止的记录。含模拟时，消耗和时长包含估算；异常记录仅供查看。")
         self.summary_note.setWordWrap(True)
         layout.addWidget(self.summary_note)
-        ratings = QtWidgets.QHBoxLayout()
         self.values = {}
+        totals = QtWidgets.QHBoxLayout()
+        costs = QtWidgets.QHBoxLayout()
+        totals.setSpacing(24)
+        costs.setSpacing(24)
+        for key, caption, icon, primary in (
+                ("refreshes", "总刷取次数", None, True),
+                ("bookmarks", "誓约书签", "bookmark.png", True),
+                ("medals", "神秘奖牌", "medal.png", True),
+                ("diamonds", "天空石消耗", "gem.png", False),
+                ("gold", "金币消耗", "gold.png", False),
+                ("minutes", "运行时长", None, False)):
+            metric = ResultMetric(caption, icon, primary, "#D98E04" if key in ("bookmarks", "medals") else "#232833")
+            self.values[key], self.values[key + "_note"] = metric.value, metric.note
+            (totals if primary else costs).addWidget(metric, 1)
+        layout.addLayout(totals)
+        layout.addSpacing(4)
+        ratings = QtWidgets.QHBoxLayout()
+        ratings.setSpacing(24)
         for key, caption in (("luck", "累计运势"), ("recent", "近期运势")):
             cell = QtWidgets.QVBoxLayout()
             row = QtWidgets.QHBoxLayout()
             label = QtWidgets.QLabel(caption)
-            label.setStyleSheet("font-size:16px; font-weight:600; color:#586579;")
+            label.setStyleSheet("font-size:14px; font-weight:600; color:#697487;")
             label.setToolTip("将范围内的刷数和产出相加后计算百分位，越高越欧；不足 25 刷不评价。")
             row.addWidget(label)
             row.addStretch(1)
@@ -475,7 +528,7 @@ class HistoryPage(QtWidgets.QWidget):
                 row.addWidget(self.recent)
             cell.addLayout(row)
             value = LuckLabel("—")
-            value.setMinimumHeight(44)
+            value.setMinimumHeight(36)
             cell.addWidget(value)
             self.values[key] = value
             ratings.addLayout(cell, 1)
@@ -486,7 +539,7 @@ class HistoryPage(QtWidgets.QWidget):
         layout.addWidget(self.recent_note)
         chart_header = QtWidgets.QHBoxLayout()
         label = QtWidgets.QLabel("运势走势")
-        label.setStyleSheet("font-size:16px; font-weight:600;")
+        label.setStyleSheet("font-size:14px; font-weight:600; color:#586579;")
         chart_header.addWidget(label)
         chart_header.addStretch(1)
         self.single_line = QtWidgets.QCheckBox("单局 · 虚线")
@@ -505,37 +558,10 @@ class HistoryPage(QtWidgets.QWidget):
         self.chart_note.setWordWrap(True)
         layout.addWidget(self.chart_note)
         line = QtWidgets.QFrame()
-        line.setFrameShape(QtWidgets.QFrame.HLine)
-        line.setStyleSheet("color:#E8EEF5;")
+        line.setFixedHeight(1)
+        line.setStyleSheet("background:#E8EEF5; border:none;")
         layout.addWidget(line)
-        metrics = QtWidgets.QGridLayout()
-        metrics.setHorizontalSpacing(20)
-        metrics.setVerticalSpacing(18)
-        for index, (key, caption) in enumerate((("refreshes", "总刷取次数"), ("bookmarks", "誓约书签"), ("medals", "神秘奖牌"),
-                                                ("diamonds", "天空石消耗"), ("gold", "金币消耗"), ("minutes", "运行时长"))):
-            cell = QtWidgets.QVBoxLayout()
-            label = QtWidgets.QLabel(caption)
-            label.setStyleSheet("font-size:15px; font-weight:600; color:#586579;")
-            heading_row = QtWidgets.QHBoxLayout()
-            heading_row.setSpacing(6)
-            if key in ("bookmarks", "medals"):
-                icon = item_icon("bookmark.png" if key == "bookmarks" else "medal.png")
-                if icon is not None:
-                    heading_row.addWidget(icon)
-            heading_row.addWidget(label)
-            heading_row.addStretch(1)
-            cell.addLayout(heading_row)
-            value = QtWidgets.QLabel("—")
-            value.setStyleSheet("font-size:22px; font-weight:600; color:%s;" % ("#D98E04" if key in ("bookmarks", "medals") else "#232833"))
-            value.setWordWrap(True)
-            self.values[key] = value
-            cell.addWidget(value)
-            note = QtWidgets.QLabel()
-            note.setStyleSheet("font-size:12px; color:#9AA0AC;")
-            self.values[key + "_note"] = note
-            cell.addWidget(note)
-            metrics.addLayout(cell, index // 3, index % 3)
-        layout.addLayout(metrics)
+        layout.addLayout(costs)
         layout.addStretch(1)
         self.period.currentIndexChanged.connect(self._change_filter)
         self.simulation.toggled.connect(self._change_filter)
@@ -641,7 +667,7 @@ class HistoryPage(QtWidgets.QWidget):
     @staticmethod
     def _set_rating(label, rating):
         label.setText("%s  %s" % (rating["tier"], fmt_pct(rating["pct"])) if rating["rated"] else "样本过少")
-        label.setStyleSheet("font-size:22px; font-weight:600; color:%s;" % (rating["color"] if rating["rated"] else "#9AA0AC"))
+        label.setStyleSheet("font-size:21px; font-weight:600; color:%s;" % (rating["color"] if rating["rated"] else "#9AA0AC"))
         label.set_extreme(rating["tier"] if rating["rated"] else "")
 
     def reload(self, *_):
@@ -681,7 +707,8 @@ class HistoryPage(QtWidgets.QWidget):
             for key, suffix in (("refreshes", " 次"), ("bookmarks", " 抽"), ("medals", " 抽"), ("diamonds", ""), ("gold", "")):
                 self.values[key].setText(format(summary[key], ",") + suffix)
             for key, expected in (("bookmarks", "4%"), ("medals", "1%")):
-                self.values[key].setText('%s 抽 <span style="font-size:14px; font-weight:700; color:#697487;">%s</span>' %
+                self.values[key].setText('%s <span style="font-size:16px;">抽</span> '
+                                         '<span style="font-size:14px; font-weight:700; color:#697487;">%s</span>' %
                                          (format(summary[key], ","), rate_text(summary[key], summary["refreshes"])))
                 self.values[key].setToolTip("实际产出率 = 抽数 ÷ 刷取次数；期望产出率 %s。" % expected)
             self.values["minutes"].setText("%.1f 分钟" % summary["minutes"])

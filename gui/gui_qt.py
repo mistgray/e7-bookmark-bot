@@ -142,10 +142,10 @@ QPushButton#roundTool {
     background: #F8FAFD; border: 1px solid #E5EBF3; border-radius: 18px; padding: 0;
 }
 QPushButton#roundTool:pressed { background: #EAF5FC; border-color: #A9D7F0; }
-QPushButton#historyEntry {
-    background: #EAF5FC; border: 1px solid #CBE6F6; border-radius: 22px; padding: 0;
+QPushButton#historyNav {
+    background: transparent; border: none; border-radius: 24px; padding: 0;
 }
-QPushButton#historyEntry:pressed { background: #DCEFFC; border-color: #8CC9EC; }
+QPushButton#historyNav:pressed { background: #EAF5FC; }
 
 QPushButton#danger {
     background: #FFF3F4; border: 1px solid #F2C4C9; border-radius: 8px;
@@ -250,13 +250,13 @@ class FeedbackButton(QtWidgets.QPushButton):
 class RoundIconButton(FeedbackButton):
     """统一圆形导航按钮，文字说明交给悬浮提示和无障碍名称。"""
 
-    def __init__(self, icon, label, featured=False):
+    def __init__(self, icon, label):
         super().__init__()
-        self.setObjectName("historyEntry" if featured else "roundTool")
+        self.setObjectName("roundTool")
         self.setProperty("circular", True)
-        self.setFixedSize(44 if featured else 36, 44 if featured else 36)
+        self.setFixedSize(36, 36)
         self.setIcon(icon)
-        self.setIconSize(QtCore.QSize(22 if featured else 20, 22 if featured else 20))
+        self.setIconSize(QtCore.QSize(20, 20))
         self.setToolTip(label)
         self.setAccessibleName(label)
         self.setCursor(QtCore.Qt.PointingHandCursor)
@@ -722,22 +722,32 @@ class SettlementPanel(QtWidgets.QWidget):
     def __init__(self, parent, s, stopped=False, virtual=False, history=None):
         super().__init__(parent)
         simulated = virtual or bool(history and history.get("mode") == "simulation")
+        n = s.get("refreshes", 0)
+        fbk = s.get("found", {}).get("mul_誓约书签", 0)
+        fmd = s.get("found", {}).get("mul_神秘奖牌", 0)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14 if history else 10)
+        lay.setSpacing(20 if history else 18)
+        heading = QtWidgets.QHBoxLayout()
+        heading.setSpacing(16)
         head = QtWidgets.QLabel("运势模拟记录" if history and simulated else "刷取记录" if history else "测试结算（模拟）" if virtual else
                                 "异常结束 — 已记录的数据" if s.get("end_status") == "failed" else
                                 "已停止 — 结算" if stopped else "结算")
         head.setStyleSheet("font-size:%dpx; font-weight:600; color:%s;"
                            % (22 if history else 19, C_GOLD if stopped and not history else "#1A1F2B"))
-        lay.addWidget(head)
+        head.setWordWrap(True)
+        heading.addWidget(head, 1)
+        count = QtWidgets.QLabel('刷取 <b style="color:#3A4150;">%s</b> 次' % format(n, ','))
+        count.setStyleSheet("font-size:14px; color:#697487;")
+        heading.addWidget(count, 0, QtCore.Qt.AlignVCenter)
+        lay.addLayout(heading)
         evaluation = None
         if history:
             evaluation, saved = record_evaluation(history)
             metadata = QtWidgets.QLabel("刷取时间：%s" % history_time(history["started_at"]) if simulated else
                                        "开始：%s · %s\n结束：%s" % (
                                            history_time(history["started_at"]), record_status(history), history_time(history["ended_at"])))
-            metadata.setStyleSheet("font-size:13px; color:#7C8494;")
+            metadata.setStyleSheet("font-size:12px; color:#8792A2;")
             metadata.setTextFormat(QtCore.Qt.PlainText)
             metadata.setWordWrap(True)
             metadata.setToolTip("来源：%s · 助手 %s · 运势算法 %s" % (
@@ -753,71 +763,76 @@ class SettlementPanel(QtWidgets.QWidget):
                 warning.setWordWrap(True)
                 warning.setStyleSheet("font-size:13px; color:#B7791F;")
                 lay.addWidget(warning)
-        n = s.get("refreshes", 0)
-        fbk = s.get("found", {}).get("mul_誓约书签", 0)
-        fmd = s.get("found", {}).get("mul_神秘奖牌", 0)
-        def row(label, value, color=C_TEXT, overall=False, primary=False, icon=None):
-            line = QtWidgets.QHBoxLayout()
-            line.setSpacing(8)
-            if icon and (history or icon == "friend.png"):
-                image = item_icon(icon, 20, self)
-                if image is not None:
-                    line.addWidget(image)
-            title = QtWidgets.QLabel(label)
-            title.setStyleSheet("color:#697487; font-size:%dpx;" % (15 if history else 13))
-            line.addWidget(title)
-            if overall:
-                line.addWidget(InfoButton("运势"))
-            line.addStretch(1)
-            result = LuckLabel(value) if overall else QtWidgets.QLabel(value)
-            result.setStyleSheet("color:%s; font-size:%dpx; font-weight:600;"
-                                % (color, (20 if primary else 16) if history else (16 if primary else 13)))
-            result.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            line.addWidget(result)
-            lay.addLayout(line)
-            return result
-
-        row("刷取次数", "%s 次" % format(n, ","))
-        lay.addSpacing(4)
-        # 每种道具固定两行：产出 / 概率与单项运势，不额外增加嵌套行。
+        # 两列产出使用相同对齐，抽数优先，概率和单项运势紧随各自道具。
+        outputs = QtWidgets.QHBoxLayout()
+        outputs.setSpacing(24)
         for label, key, exp, per, lp in (
                 ("誓约书签", "mul_誓约书签", EXP_BOOKMARK, PER_BOOKMARK, 0.04),
                 ("神秘奖牌", "mul_神秘奖牌", EXP_MEDAL, PER_MEDAL, 0.01)):
             c = s.get("found", {}).get(key, 0)
-            row(label, '%d 抽 <span style="font-size:%dpx; color:#7C8494; font-weight:400;">'
-                       '（%s 个）</span>' % (c, 14 if history else 12, format(c * per, ",")), C_GOLD, primary=True,
-                icon="bookmark.png" if key == "mul_誓约书签" else "medal.png")
-            detail = QtWidgets.QHBoxLayout()
-            detail.setSpacing(12)
+            metric = ResultMetric(label, "bookmark.png" if key == "mul_誓约书签" else "medal.png",
+                                  primary=True, color=C_GOLD, parent=self)
+            metric.value.setText('%s <span style="font-size:16px;">抽</span> '
+                                 '<span style="font-size:12px; color:#8792A2; font-weight:400;">'
+                                 '（%s 个）</span>' % (format(c, ','), format(c * per, ',')))
             actual = "%.2f%%" % (c * 100.0 / n) if n else "—"
-            probability = QtWidgets.QLabel("实测 <b>%s</b> · 期望 %.0f%%" % (actual, exp))
-            probability.setStyleSheet("font-size:%dpx; color:#7C8494;" % (13 if history else 11))
-            detail.addWidget(probability)
-            detail.addStretch(1)
+            metric.note.setText("实测 <b>%s</b> · 期望 %.0f%%" % (actual, exp))
             r = evaluation["bookmarks" if key == "mul_誓约书签" else "medals"] if evaluation else luck_single(n, c, lp)
             rating = QtWidgets.QLabel("%s  %s" % (r["tier"], fmt_pct(r["pct"])) if r["rated"] else "样本过少")
-            rating.setStyleSheet("font-size:%dpx; font-weight:600; color:%s;"
-                                % (15 if history else 12, r["color"] if r["rated"] else "#9AA0AC"))
+            rating.setStyleSheet("font-size:14px; font-weight:600; color:%s;" %
+                                (r["color"] if r["rated"] else "#9AA0AC"))
+            rating.setWordWrap(True)
             rating.setToolTip("%s的运势百分位，越高越欧；综合评价见下方总评。" % label)
-            detail.addWidget(rating)
-            lay.addLayout(detail)
-            lay.addSpacing(6)
+            metric.column.insertWidget(metric.column.count() - 1, rating)
+            outputs.addWidget(metric, 1)
+        lay.addLayout(outputs)
+        friendship = s.get("found", {}).get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
+        if s.get("buy_friend") or friendship:
+            friend_row = QtWidgets.QHBoxLayout()
+            friend_row.setSpacing(6)
+            image = item_icon("friend.png", 20, self)
+            if image is not None:
+                friend_row.addWidget(image)
+            caption = QtWidgets.QLabel("友情点数")
+            caption.setStyleSheet("font-size:13px; color:#697487;")
+            friend_row.addWidget(caption)
+            value = QtWidgets.QLabel("%s 点" % format(friendship, ','))
+            value.setStyleSheet("font-size:17px; font-weight:600; color:%s;" % C_OK)
+            friend_row.addWidget(value)
+            friend_row.addStretch(1)
+            lay.addLayout(friend_row)
+        line = QtWidgets.QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet("background:#E8EEF5; border:none;")
+        lay.addWidget(line)
         # 综合运势保留原有计算、说明入口和极端称号特效。
         rt = evaluation["total"] if evaluation else luck(n, fbk, fmd)
-        result = row("运势总评", "%s  %s" % (rt["tier"], fmt_pct(rt["pct"])) if rt["rated"] else "样本过少",
-                     rt["color"] if rt["rated"] else "#9AA0AC", overall=True)
+        overall = QtWidgets.QHBoxLayout()
+        overall.setSpacing(8)
+        caption = QtWidgets.QLabel("运势总评")
+        caption.setStyleSheet("font-size:14px; color:#697487;")
+        overall.addWidget(caption)
+        overall.addWidget(InfoButton("运势"))
+        overall.addStretch(1)
+        result = LuckLabel("%s  %s" % (rt["tier"], fmt_pct(rt["pct"])) if rt["rated"] else "样本过少")
+        result.setStyleSheet("font-size:21px; font-weight:600; color:%s;" % (rt["color"] if rt["rated"] else "#9AA0AC"))
+        result.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
+        overall.addWidget(result)
+        lay.addLayout(overall)
         result.set_extreme(rt["tier"] if rt["rated"] else "")
         if history:
             result.setToolTip("当时保存的运势评价" if saved else "未保存原始评价，按当前算法计算")
-        friendship = s.get("found", {}).get(FRIEND_TARGET, 0) * FRIEND_AMOUNT
-        if s.get("buy_friend") or friendship:
-            lay.addSpacing(6)
-            row("友情点数", "%s 点" % format(friendship, ","), C_OK, icon="friend.png")
-        lay.addSpacing(6)
-        row("模拟天空石消耗" if simulated and not history else "天空石消耗", format(s.get("spent_diamond", 0), ","))
-        row("模拟金币消耗" if simulated and not history else "金币消耗", format(s.get("spent_gold", 0), ","))
-        row("估算时长" if simulated else "运行时长", "%.1f 分钟" % s.get("minutes", 0))
-        lay.addSpacing(8)
+        costs = QtWidgets.QHBoxLayout()
+        costs.setSpacing(18)
+        for label, value, icon in (
+                ("模拟天空石消耗" if simulated and not history else "天空石消耗", format(s.get("spent_diamond", 0), ","), "gem.png"),
+                ("模拟金币消耗" if simulated and not history else "金币消耗", format(s.get("spent_gold", 0), ","), "gold.png"),
+                ("估算时长" if simulated else "运行时长", "%.1f 分钟" % s.get("minutes", 0), None)):
+            metric = ResultMetric(label, icon, parent=self)
+            metric.value.setText(value)
+            metric.note.hide()
+            costs.addWidget(metric, 1)
+        lay.addLayout(costs)
         if history:
             store = getattr(parent, "_store", None)
             root = store.root if store is not None else paths.data_root()
@@ -832,7 +847,8 @@ class SettlementPanel(QtWidgets.QWidget):
             self.btn_history_log.setEnabled(available)
             self.btn_history_log.clicked.connect(
                 lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(log_file))))
-            lay.addWidget(self.btn_history_log)
+            lay.addWidget(self.btn_history_log, 0, QtCore.Qt.AlignLeft)
+        lay.addStretch(1)
 
 
 class SettlementDialog(QtWidgets.QDialog):
@@ -843,6 +859,7 @@ class SettlementDialog(QtWidgets.QDialog):
         self.setFixedWidth(500)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 20)
+        layout.setSpacing(18)
         panel = SettlementPanel(self, s, stopped, virtual, history)
         layout.addWidget(panel)
         if hasattr(panel, "btn_history_log"):
@@ -852,10 +869,14 @@ class SettlementDialog(QtWidgets.QDialog):
         close.setFixedSize(140, 36)
         close.clicked.connect(self.accept)
         layout.addWidget(close, 0, QtCore.Qt.AlignHCenter)
+        # 双列内容按实际宽度计算高度，避免换行预估留下过大的空白。
+        self.ensurePolished()
+        layout.activate()
+        self.resize(self.width(), layout.totalHeightForWidth(self.width()))
         self.exec()
 
 
-from gui.history_ui import HistoryPage as BaseHistoryPage, item_icon
+from gui.history_ui import HistoryPage as BaseHistoryPage, ResultMetric, item_icon
 
 
 class HistoryPage(BaseHistoryPage):
@@ -1765,14 +1786,29 @@ class App(QtWidgets.QMainWindow):
         left.addStretch(1)
         navigation = QtWidgets.QHBoxLayout()
         navigation.setSpacing(12)
-        self.btn_history = RoundIconButton(self._tool_icon("history", C_ACCENT), "刷取历史", featured=True)
+        self.btn_history = FeedbackButton()
+        self.btn_history.setObjectName("historyNav")
+        self.btn_history.setProperty("circular", True)
+        self.btn_history.setFixedHeight(48)
+        self.btn_history.setAccessibleName("刷取历史")
+        self.btn_history.setToolTip("刷取历史")
+        self.btn_history.setCursor(QtCore.Qt.PointingHandCursor)
+        entry = QtWidgets.QHBoxLayout(self.btn_history)
+        entry.setContentsMargins(2, 2, 14, 2)
+        entry.setSpacing(10)
+        circle = QtWidgets.QLabel()
+        circle.setFixedSize(44, 44)
+        circle.setAlignment(QtCore.Qt.AlignCenter)
+        circle.setPixmap(self._tool_icon("history", C_ACCENT).pixmap(22, 22))
+        circle.setStyleSheet("background:#EAF5FC; border:1px solid #CBE6F6; border-radius:22px;")
+        caption = QtWidgets.QLabel("刷取历史")
+        caption.setStyleSheet("font-size:15px; font-weight:600; color:#36506A; background:transparent;")
+        for child in (circle, caption):
+            child.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+            entry.addWidget(child)
+        self.btn_history.setMinimumWidth(entry.sizeHint().width())
         self.btn_history.clicked.connect(self._open_history)
         navigation.addWidget(self.btn_history)
-        self.btn_logs = FeedbackButton("打开日志文件夹")
-        self.btn_logs.setObjectName("ghost")
-        self.btn_logs.setCursor(QtCore.Qt.PointingHandCursor)
-        self.btn_logs.clicked.connect(self._open_logs)
-        navigation.addWidget(self.btn_logs)
         navigation.addStretch(1)
         left.addLayout(navigation)
         body.addWidget(self._vline())
@@ -1789,6 +1825,13 @@ class App(QtWidgets.QMainWindow):
         lh.setObjectName("sec")
         log_head.addWidget(lh)
         log_head.addStretch(1)
+        self.btn_logs = FeedbackButton("打开文件夹")
+        self.btn_logs.setObjectName("ghost")
+        self.btn_logs.setAccessibleName("打开日志文件夹")
+        self.btn_logs.setToolTip("打开日志文件夹")
+        self.btn_logs.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_logs.clicked.connect(self._open_logs)
+        log_head.addWidget(self.btn_logs)
         b_clear = FeedbackButton("清空")
         b_clear.setObjectName("ghost")
         b_clear.setCursor(QtCore.Qt.PointingHandCursor)
