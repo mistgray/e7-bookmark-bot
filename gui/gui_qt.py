@@ -138,6 +138,15 @@ QPushButton#flat {
 QPushButton#flat:pressed { background: #EAF5FC; border-color: #1E9FE8; }
 QPushButton#flat:disabled { color: #B9BFCA; border-color: #EEF1F4; }
 
+QPushButton#roundTool {
+    background: #F8FAFD; border: 1px solid #E5EBF3; border-radius: 18px; padding: 0;
+}
+QPushButton#roundTool:pressed { background: #EAF5FC; border-color: #A9D7F0; }
+QPushButton#historyEntry {
+    background: #EAF5FC; border: 1px solid #CBE6F6; border-radius: 22px; padding: 0;
+}
+QPushButton#historyEntry:pressed { background: #DCEFFC; border-color: #8CC9EC; }
+
 QPushButton#danger {
     background: #FFF3F4; border: 1px solid #F2C4C9; border-radius: 8px;
     color: #D64553; font-size: 13px; font-weight: 600;
@@ -234,7 +243,23 @@ class FeedbackButton(QtWidgets.QPushButton):
         painter.setBrush(color)
         color.setAlpha(int(110 * self._hover))
         painter.setPen(QtGui.QPen(color, 1))
-        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        radius = self.height() / 2 if self.property("circular") else 8
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
+
+class RoundIconButton(FeedbackButton):
+    """统一圆形导航按钮，文字说明交给悬浮提示和无障碍名称。"""
+
+    def __init__(self, icon, label, featured=False):
+        super().__init__()
+        self.setObjectName("historyEntry" if featured else "roundTool")
+        self.setProperty("circular", True)
+        self.setFixedSize(44 if featured else 36, 44 if featured else 36)
+        self.setIcon(icon)
+        self.setIconSize(QtCore.QSize(22 if featured else 20, 22 if featured else 20))
+        self.setToolTip(label)
+        self.setAccessibleName(label)
+        self.setCursor(QtCore.Qt.PointingHandCursor)
 
 
 class InfoButton(FeedbackButton):
@@ -830,12 +855,13 @@ class SettlementDialog(QtWidgets.QDialog):
         self.exec()
 
 
-from gui.history_ui import HistoryDialog as BaseHistoryDialog, item_icon
+from gui.history_ui import HistoryPage as BaseHistoryPage, item_icon
 
 
-class HistoryDialog(BaseHistoryDialog):
+class HistoryPage(BaseHistoryPage):
     def __init__(self, parent, store):
-        super().__init__(parent, store, FeedbackButton, LuckLabel, SettlementPanel)
+        super().__init__(parent, store, FeedbackButton, LuckLabel, SettlementPanel,
+                         RoundIconButton, App._tool_icon("back"))
 
 
 CONFIG_FILE = paths.app_root() / "config.json"
@@ -1440,7 +1466,8 @@ class App(QtWidgets.QMainWindow):
                                 QtCore.Qt.SmoothTransformation))
         return lbl
 
-    def _tool_icon(self, name, color=C_DIM):
+    @staticmethod
+    def _tool_icon(name, color=C_DIM):
         """工具按钮用统一线条图标, 避免系统 emoji 字体的大小/颜色差异。"""
         pm = QtGui.QPixmap(20, 20)
         pm.fill(QtCore.Qt.transparent)
@@ -1463,6 +1490,21 @@ class App(QtWidgets.QMainWindow):
                                   (3, 17, 1, -1), (17, 17, -1, -1)):
                 painter.drawLine(x, y, x + dx * 5, y)
                 painter.drawLine(x, y, x, y + dy * 5)
+        elif name == "compact":
+            for start, end in ((3, 8), (17, 12)):
+                painter.drawLine(start, start, end, end)
+                painter.drawLine(end, end, end, start)
+                painter.drawLine(end, end, start, end)
+        elif name == "history":
+            painter.drawArc(QtCore.QRectF(3, 3, 14, 14), 145 * 16, -320 * 16)
+            painter.drawLine(2, 3, 2, 7)
+            painter.drawLine(2, 7, 6, 7)
+            painter.drawLine(10, 6, 10, 10)
+            painter.drawLine(10, 10, 13, 12)
+        elif name == "back":
+            painter.drawLine(4, 10, 16, 10)
+            painter.drawLine(4, 10, 9, 5)
+            painter.drawLine(4, 10, 9, 15)
         elif name == "pin":
             painter.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x, y) for x, y in
                                                  ((7, 3), (13, 3), (12, 9), (15, 12), (5, 12), (8, 9))]))
@@ -1516,36 +1558,15 @@ class App(QtWidgets.QMainWindow):
         for w in (self.lbl_env_emu, self.lbl_env_game, self.lbl_run):
             header.addWidget(w)
             header.addSpacing(6)
-        self.btn_refresh = FeedbackButton()
-        self.btn_refresh.setIcon(self._tool_icon("refresh"))
-        self.btn_refresh.setAccessibleName("重新检测环境")
-        self.btn_refresh.setObjectName("flat")
-        self.btn_refresh.setFixedSize(30, 30)
+        self.btn_refresh = RoundIconButton(self._tool_icon("refresh"), "重新检测环境")
         self.btn_refresh.setToolTip("重新检测模拟器/游戏状态 (每 10 秒也会自动刷新)")
         self.btn_refresh.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_refresh.clicked.connect(lambda: self._check_env_bg(feedback=True))
         header.addWidget(self.btn_refresh)
-        self.btn_history = FeedbackButton("历史")
-        self.btn_history.setAccessibleName("刷取历史")
-        self.btn_history.setObjectName("flat")
-        self.btn_history.setFixedSize(52, 30)
-        self.btn_history.setToolTip("刷取历史")
-        self.btn_history.clicked.connect(self._open_history)
-        header.addWidget(self.btn_history)
-        self.btn_settings = FeedbackButton()
-        self.btn_settings.setIcon(self._tool_icon("settings"))
-        self.btn_settings.setAccessibleName("设置")
-        self.btn_settings.setObjectName("flat")
-        self.btn_settings.setFixedSize(30, 30)
-        self.btn_settings.setToolTip("设置")
-        self.btn_settings.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_settings = RoundIconButton(self._tool_icon("settings"), "设置")
         self.btn_settings.clicked.connect(self._open_settings)
         header.addWidget(self.btn_settings)
-        self.btn_mode = FeedbackButton("简洁")
-        self.btn_mode.setObjectName("flat")
-        self.btn_mode.setFixedSize(52, 30)
-        self.btn_mode.setToolTip("切换到简洁小窗模式")
-        self.btn_mode.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_mode = RoundIconButton(self._tool_icon("compact"), "切换到简洁模式")
         self.btn_mode.clicked.connect(self._toggle_compact)
         header.addWidget(self.btn_mode)
         root.addLayout(header)
@@ -1651,7 +1672,7 @@ class App(QtWidgets.QMainWindow):
         left = QtWidgets.QVBoxLayout(left_col)
         left.setContentsMargins(0, 8, 12, 8)
         left.setSpacing(10)
-        body.addWidget(left_col, 0, QtCore.Qt.AlignTop)
+        body.addWidget(left_col)
 
         sec1 = QtWidgets.QLabel("刷取次数")
         sec1.setObjectName("sec")
@@ -1742,11 +1763,18 @@ class App(QtWidgets.QMainWindow):
         left.addWidget(self.debug_box)
 
         left.addStretch(1)
+        navigation = QtWidgets.QHBoxLayout()
+        navigation.setSpacing(12)
+        self.btn_history = RoundIconButton(self._tool_icon("history", C_ACCENT), "刷取历史", featured=True)
+        self.btn_history.clicked.connect(self._open_history)
+        navigation.addWidget(self.btn_history)
         self.btn_logs = FeedbackButton("打开日志文件夹")
         self.btn_logs.setObjectName("ghost")
         self.btn_logs.setCursor(QtCore.Qt.PointingHandCursor)
         self.btn_logs.clicked.connect(self._open_logs)
-        left.addWidget(self.btn_logs)
+        navigation.addWidget(self.btn_logs)
+        navigation.addStretch(1)
+        left.addLayout(navigation)
         body.addWidget(self._vline())
 
         # 日志区 (占据右侧全部可用宽度)
@@ -1982,9 +2010,9 @@ class App(QtWidgets.QMainWindow):
             session.finish(fake, "completed")
             if not session.finished or session.recording_error:
                 raise RuntimeError(session.recording_error or "最终记录未保存")
-            history_dialog = getattr(self, "_history_dialog", None)
-            if history_dialog is not None and history_dialog.isVisible():
-                history_dialog.reload()
+            history_page = getattr(self, "_history_page", None)
+            if history_page is not None and self.stack.currentWidget() is history_page:
+                history_page.reload()
         except Exception as error:
             self._append_log("[!] 模拟结果保存失败，可继续查看本次结算：%s" % error)
         SettlementDialog(self, fake, stopped=False, virtual=True)
@@ -2059,9 +2087,6 @@ class App(QtWidgets.QMainWindow):
             self._stop()
             event.ignore()  # 等 worker 收尾落盘，避免 daemon 被退出直接截断
             return
-        history_dialog = getattr(self, "_history_dialog", None)
-        if history_dialog is not None:
-            history_dialog.close()
         if self._store is not None:
             self._store.close()
             self._store = None
@@ -2139,19 +2164,33 @@ class App(QtWidgets.QMainWindow):
         if self._store is None:
             QtWidgets.QMessageBox.warning(self, "刷取历史", "历史数据未能初始化，暂时无法读取记录。")
             return
-        dialog = getattr(self, "_history_dialog", None)
-        if dialog is None:
-            dialog = HistoryDialog(self, self._store)
-            self._history_dialog = dialog
+        if self._compact:
+            self._toggle_compact()
+        page = getattr(self, "_history_page", None)
+        if page is None:
+            page = HistoryPage(self, self._store)
+            self._history_page = page
+            page.back_requested.connect(self._return_to_shop)
+            page.stop_requested.connect(self._stop)
+            self.stack.addWidget(page)
         else:
-            dialog.reload()
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
+            page.reload()
+        self._sync_history_state()
+        self.stack.setCurrentWidget(page)
+
+    def _return_to_shop(self):
+        self.stack.setCurrentIndex(0)
+
+    def _sync_history_state(self):
+        page = getattr(self, "_history_page", None)
+        if page is not None:
+            page.set_running(self._is_running, self._stopped_by_user)
 
     def _show_history_details(self, run_id):
         self._open_history()
-        self._history_dialog.show_record(run_id)
+        page = getattr(self, "_history_page", None)
+        if page is not None:
+            page.show_record(run_id)
 
     def _clear_logs(self):
         if self._is_running or self._store is None:
@@ -2180,9 +2219,9 @@ class App(QtWidgets.QMainWindow):
         if failed:
             self._append_log("[!] %d 个文件未能删除，已保留原文件。" % len(failed))
             QtWidgets.QMessageBox.warning(self, "部分文件未清理", "%d 个文件未能删除，已保留原文件。" % len(failed))
-        history_dialog = getattr(self, "_history_dialog", None)
-        if history_dialog is not None and history_dialog.isVisible():
-            history_dialog.reload()
+        history_page = getattr(self, "_history_page", None)
+        if history_page is not None and self.stack.currentWidget() is history_page:
+            history_page.reload()
 
     @staticmethod
     def _delete_log_file(file):
@@ -2190,6 +2229,7 @@ class App(QtWidgets.QMainWindow):
 
     def _set_running(self, running):
         self._is_running = running
+        self._sync_history_state()
         state = not running
         for b in self.btn_presets:
             b.setEnabled(state)
@@ -2208,6 +2248,7 @@ class App(QtWidgets.QMainWindow):
 
     def _set_run_chip(self, text, color=C_DIM):
         self.lbl_run.set_status(text, color)
+        self._sync_history_state()
         compact_text = {"助手待机中": "待机", "助手运行中": "运行中",
                         "助手停止中 ...": "停止中", "助手已停止": "已停止",
                         "助手已完成": "已完成"}.get(text, text)
@@ -2509,9 +2550,9 @@ class App(QtWidgets.QMainWindow):
             self._active_session = None
             self.close()
             return
-        history_dialog = getattr(self, "_history_dialog", None)
-        if history_dialog is not None and history_dialog.isVisible():
-            history_dialog.reload()
+        history_page = getattr(self, "_history_page", None)
+        if history_page is not None and self.stack.currentWidget() is history_page:
+            history_page.reload()
         if stats_dict:
             QtWidgets.QApplication.alert(self)   # 任务栏闪烁 (系统默认橙色), 提醒完成
             SettlementDialog(self, stats_dict, stopped=self._stopped_by_user)
@@ -2640,7 +2681,11 @@ def selftest():
             session.finish({"refreshes": 100, "found": {"mul_誓约书签": 4, "mul_神秘奖牌": 1}}, "completed")
             simulation = store.start_run("simulation", 200, "selftest")
             simulation.finish({"refreshes": 200, "found": {"mul_誓约书签": 8, "mul_神秘奖牌": 2}}, "completed")
-            history = HistoryDialog(win, store)
+            win._store = store
+            win._open_history()
+            history = win._history_page
+            assert not history.isWindow() and history.window() is win, "历史页未嵌入主窗口"
+            assert win.stack.currentWidget() is history, "历史入口未切换页面"
             assert not history.simulation.isChecked() and history.record_list.count() == 1, "模拟记录默认关闭失败"
             assert history.values["refreshes"].text() == "100 次", "历史累计错误"
             assert history.recent.currentData() == 500 and history.stack.currentWidget() is history.summary_page
@@ -2649,8 +2694,12 @@ def selftest():
             assert history.values["refreshes"].text() == "300 次", "模拟累计错误"
             history.record_list.setCurrentRow(0)
             assert history.detail_panel is not None, "内嵌详情失败"
-            history.close()
+            history.btn_back.click()
+            assert win.stack.currentIndex() == 0, "历史页无法返回刷取"
+            win.stack.removeWidget(history)
             history.deleteLater()
+            win._history_page = None
+            win._store = None
         finally:
             store.close()
     _selftest_log("Isolated history database and UI ready")

@@ -298,23 +298,32 @@ class LuckChart(QtWidgets.QWidget):
         super().leaveEvent(event)
 
 
-class HistoryDialog(QtWidgets.QDialog):
+class HistoryPage(QtWidgets.QWidget):
     PAGE_SIZE = 50
+    back_requested = QtCore.Signal()
+    stop_requested = QtCore.Signal()
 
-    def __init__(self, parent, store, button_class, luck_class, panel_class):
+    def __init__(self, parent, store, button_class, luck_class, panel_class,
+                 icon_button_class, back_icon):
         super().__init__(parent)
         FeedbackButton, LuckLabel = button_class, luck_class
         self._panel_class = panel_class
         self._store, self._page, self._selected_id = store, 0, None
-        self.setWindowTitle("刷取历史")
-        self.resize(1040, 800)
-        self.setMinimumSize(900, 600)
+        self.setObjectName("historyPage")
+        self.setAutoFillBackground(True)
+        palette = self.palette()
+        palette.setColor(QtGui.QPalette.Window, QtGui.QColor("white"))
+        self.setPalette(palette)
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         header_widget = QtWidgets.QWidget()
         top = QtWidgets.QHBoxLayout(header_widget)
         top.setContentsMargins(24, 18, 24, 18)
+        top.setSpacing(12)
+        self.btn_back = icon_button_class(back_icon, "返回刷取")
+        self.btn_back.clicked.connect(self.back_requested)
+        top.addWidget(self.btn_back)
         title = QtWidgets.QLabel("刷取历史")
         title.setStyleSheet("font-size:20px; font-weight:600;")
         top.addWidget(title)
@@ -379,6 +388,21 @@ class HistoryDialog(QtWidgets.QDialog):
         self.btn_prev.clicked.connect(lambda: self._turn_page(-1))
         self.btn_next.clicked.connect(lambda: self._turn_page(1))
         side_lay.addLayout(page_row)
+        self.run_controls = QtWidgets.QWidget()
+        run_row = QtWidgets.QVBoxLayout(self.run_controls)
+        run_row.setContentsMargins(0, 6, 0, 0)
+        run_row.setSpacing(8)
+        self.run_status = QtWidgets.QLabel()
+        self.run_status.setStyleSheet("font-size:12px; color:#6E917F;")
+        self.run_status.setAlignment(QtCore.Qt.AlignCenter)
+        run_row.addWidget(self.run_status)
+        self.btn_stop = FeedbackButton("停止刷取")
+        self.btn_stop.setObjectName("danger")
+        self.btn_stop.setFixedHeight(34)
+        self.btn_stop.clicked.connect(self.stop_requested)
+        run_row.addWidget(self.btn_stop)
+        self.run_controls.hide()
+        side_lay.addWidget(self.run_controls)
         body.addWidget(side)
         scroll = QtWidgets.QScrollArea()
         scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -523,6 +547,11 @@ class HistoryDialog(QtWidgets.QDialog):
         self.chart.show_single = self.single_line.isChecked()
         self.chart.show_recent = self.recent_line.isChecked()
         self.chart.update()
+
+    def set_running(self, running, stopping=False):
+        self.run_controls.setVisible(running)
+        self.run_status.setText("正在停止…" if stopping else "正在刷取")
+        self.btn_stop.setEnabled(running and not stopping)
 
     def _change_filter(self, *_):
         self._page = 0

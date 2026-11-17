@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -82,7 +83,7 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(reopened.history_overview()['summary']['friendship'], 100)
         finally:
             reopened.close()
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertFalse(any('友情点数' in label.text()
                                  for label in dialog.summary_page.findChildren(QtWidgets.QLabel)))
@@ -95,7 +96,7 @@ class HistoryTests(unittest.TestCase):
     def test_delete_confirmation_can_cancel_and_success_refreshes_summary_and_trend(self):
         first = self.run_record(100, 4, 1)
         second = self.run_record(200, 8, 2)
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             dialog.show_record(first.id)
             self.assertTrue(dialog.btn_delete.isEnabled())
@@ -118,7 +119,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_deleting_the_only_record_on_last_page_returns_to_a_valid_page(self):
         sessions = [self.run_record() for _ in range(3)]
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         dialog.PAGE_SIZE = 2
         try:
             dialog.reload()
@@ -136,7 +137,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_delete_failure_retains_detail_and_reports_failure(self):
         session = self.run_record()
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             dialog.show_record(session.id)
             with patch.object(dialog, '_confirm_delete', return_value=True), \
@@ -152,7 +153,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_delete_warning_defaults_to_cancel_and_requires_explicit_delete(self):
         session = self.run_record()
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         record = self.store.history_record(session.id)
         try:
             for confirmed in (False, True):
@@ -261,10 +262,10 @@ class HistoryTests(unittest.TestCase):
         finally:
             reopened.close()
 
-    def test_history_dialog_filters_and_opens_correct_record(self):
+    def test_history_page_filters_and_opens_correct_record(self):
         normal = self.run_record()
         self.run_record(status="failed")
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertEqual(dialog.record_list.count(), 1)
             dialog.record_list.setCurrentRow(0)
@@ -285,7 +286,7 @@ class HistoryTests(unittest.TestCase):
         win._store = self.store
         try:
             win._open_history()
-            dialog = win._history_dialog
+            dialog = win._history_page
             self.assertIn("暂无", dialog.notice.text())
             self.assertIs(dialog.stack.currentWidget(), dialog.summary_page)
             self.run_record()
@@ -295,6 +296,97 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(dialog.record_list.count(), 1)
             self.assertEqual(len(dialog.chart.points), 1)
         finally:
+            win.close()
+
+    def test_history_switches_inside_main_window_and_preserves_filters_and_selection(self):
+        session = self.run_record()
+        self.run_record(mode="simulation")
+        win = gui.App(selftest=True)
+        win._store = self.store
+        win.show()
+        self.app.processEvents()
+        try:
+            geometry = win.geometry()
+            log = win.txt_log.toPlainText()
+            win.btn_history.click()
+            page = win._history_page
+            self.app.processEvents()
+            self.assertFalse(page.isWindow())
+            self.assertIs(page.window(), win)
+            self.assertIs(win.stack.currentWidget(), page)
+            self.assertEqual(win.geometry(), geometry)
+            page.simulation.setChecked(True)
+            page.period.setCurrentIndex(1)
+            page.show_record(session.id)
+            page.btn_back.click()
+            self.assertEqual(win.stack.currentIndex(), 0)
+            self.assertEqual(win.txt_log.toPlainText(), log)
+            win.btn_history.click()
+            self.assertIs(win._history_page, page)
+            self.assertTrue(page.simulation.isChecked())
+            self.assertEqual(page.period.currentData(), 7)
+            self.assertEqual(page._selected_id, session.id)
+            self.assertIs(page.stack.currentWidget(), page.detail_page)
+            self.assertEqual(win.geometry(), geometry)
+        finally:
+            win.close()
+
+    def test_embedded_history_does_not_enlarge_compact_mode(self):
+        win = gui.App(selftest=True)
+        win._store = self.store
+        win.show()
+        self.app.processEvents()
+        try:
+            normal = win.geometry()
+            win._open_history()
+            win._return_to_shop()
+            win._toggle_compact()
+            self.app.processEvents()
+            self.assertEqual((win.width(), win.height()), (250, 160))
+            win._set_running(True)
+            self.app.processEvents()
+            self.assertEqual((win.width(), win.height()), (250, 360))
+            win._open_history()
+            self.app.processEvents()
+            self.assertFalse(win._compact)
+            self.assertIs(win.stack.currentWidget(), win._history_page)
+            self.assertEqual(win.geometry(), normal)
+            win._set_running(False)
+            win._history_page.btn_back.click()
+            self.assertEqual(win.geometry(), normal)
+        finally:
+            win._set_running(False)
+            win.close()
+
+    def test_history_browsing_keeps_task_and_stop_request_reaches_shared_event(self):
+        win = gui.App(selftest=True)
+        win._store = self.store
+        win._stop_event = threading.Event()
+        worker = object()
+        win.worker = worker
+        win._set_running(True)
+        try:
+            win._open_history()
+            page = win._history_page
+            self.assertIs(win.worker, worker)
+            self.assertFalse(win._stop_event.is_set())
+            self.assertFalse(page.run_controls.isHidden())
+            self.assertTrue(page.btn_stop.isEnabled())
+            page.btn_stop.click()
+            self.assertTrue(win._stop_event.is_set())
+            self.assertTrue(win._is_running)
+            self.assertTrue(win._stopped_by_user)
+            self.assertFalse(page.btn_stop.isEnabled())
+            self.assertIn("正在停止", page.run_status.text())
+            with patch.object(gui, "SettlementDialog"):
+                win._on_done({"refreshes": 10, "found": {}, "end_status": "stopped"})
+            self.assertFalse(win._is_running)
+            self.assertTrue(page.run_controls.isHidden())
+            self.assertIs(win.stack.currentWidget(), page)
+            page.btn_back.click()
+            self.assertTrue(win.btn_start.isEnabled())
+        finally:
+            win._set_running(False)
             win.close()
 
     def test_log_button_opens_only_its_run_file(self):
@@ -310,6 +402,28 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(Path(open_url.call_args[0][0].toLocalFile()), session.log_path)
             detail.close()
         finally:
+            win.close()
+
+    def test_closing_from_history_waits_for_task_before_closing_store(self):
+        win = gui.App(selftest=True)
+        win._store = self.store
+        win._stop_event = threading.Event()
+        win._set_running(True)
+        win.show()
+        win._open_history()
+        try:
+            self.assertFalse(win.close())
+            self.assertTrue(win._stop_event.is_set())
+            self.assertTrue(win._closing)
+            self.assertIs(win._store, self.store)
+            self.assertTrue(win.isVisible())
+            with patch.object(gui, "SettlementDialog") as settlement:
+                win._on_done(None)
+            settlement.assert_not_called()
+            self.assertIsNone(win._store)
+            self.assertFalse(win.isVisible())
+        finally:
+            win._set_running(False)
             win.close()
 
     def test_simulation_filter_controls_both_list_and_cumulative(self):
@@ -334,7 +448,7 @@ class HistoryTests(unittest.TestCase):
     def test_simulation_toggle_defaults_off_and_resets_pagination(self):
         self.run_record()
         self.run_record(mode="simulation")
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertFalse(dialog.simulation.isChecked())
             self.assertEqual(dialog.record_list.count(), 1)
@@ -370,11 +484,11 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertNotEqual(rows[0]["id"], rows[1]["id"])
             self.assertTrue(all(r["mode"] == "simulation" and r["bookmarks"] == 100 and r["medals"] == 100 for r in rows))
-            self.assertEqual(win._history_dialog.record_list.count(), 0)
-            self.assertEqual(win._history_dialog.values["refreshes"].text(), "0 次")
-            win._history_dialog.simulation.setChecked(True)
-            self.assertEqual(win._history_dialog.record_list.count(), 2)
-            self.assertEqual(win._history_dialog.values["refreshes"].text(), "200 次")
+            self.assertEqual(win._history_page.record_list.count(), 0)
+            self.assertEqual(win._history_page.values["refreshes"].text(), "0 次")
+            win._history_page.simulation.setChecked(True)
+            self.assertEqual(win._history_page.record_list.count(), 2)
+            self.assertEqual(win._history_page.values["refreshes"].text(), "200 次")
             self.assertEqual(self.store.connection.execute("SELECT COUNT(*) FROM purchases").fetchone()[0], 0)
             record = self.store.history_record(rows[0]["id"])
             with patch.object(gui.SettlementDialog, "exec", return_value=0):
@@ -454,7 +568,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_recent_controls_default_and_switch_without_resetting_detail(self):
         self.record_with_positions(1200, [199, 200, 699, 700, 999, 1000], [700, 1000])
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertEqual(dialog.recent.currentData(), 500)
             self.assertIn("近期实际 500 刷", dialog.recent_note.text())
@@ -479,7 +593,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(overview["trend"]), 55)
         self.assertFalse(overview["trend"][0]["single"]["rated"])
         self.assertTrue(overview["trend"][-1]["recent"]["rated"])
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertIn("样本过少", dialog.chart.tooltip_text(0))
             dialog.single_line.setChecked(False)
@@ -528,7 +642,7 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(first["refreshes"], 800)
             self.assertEqual(first["expanded"], target < 800)
             self.assertEqual(overview["trend"][1]["recent_sample"]["expanded"], target < 900)
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             dialog.simulation.setChecked(True)
             self.assertIn("旧记录无法拆分", dialog.chart.tooltip_text(0))
@@ -537,7 +651,6 @@ class HistoryTests(unittest.TestCase):
             dialog.recent.setCurrentIndex(0)
             self.assertIn("最近 200 刷", dialog.chart.tooltip_text(2))
             self.assertEqual(dialog.chart.points[-1]["recent"], evaluate(200, 2, 1)["total"])
-            self.assertEqual(dialog.windowTitle(), "刷取历史")
         finally:
             dialog.close()
 
@@ -559,7 +672,7 @@ class HistoryTests(unittest.TestCase):
     def test_summary_rates_follow_current_filter_and_show_no_rate_for_empty_history(self):
         self.run_record(100, 8, 2)
         self.run_record(100, 0, 0, mode="simulation")
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             self.assertIn("8.00%", dialog.values["bookmarks"].text())
             self.assertIn("2.00%", dialog.values["medals"].text())
@@ -576,7 +689,7 @@ class HistoryTests(unittest.TestCase):
 
     def test_extreme_summary_effect_resumes_when_returning_from_details(self):
         self.run_record(500, 30, 10)
-        dialog = gui.HistoryDialog(None, self.store)
+        dialog = gui.HistoryPage(None, self.store)
         try:
             dialog.show()
             self.app.processEvents()
