@@ -211,6 +211,11 @@ def validate(root, action, allow_dirty=False):
             verify_source(source, hashes)
             for name in ("LICENSE", "NOTICE.md"):
                 shutil.copyfile(source / name, bundle / name)
+            # 使用包必须同时具备许可资料与对应源码伴随包；缓存准备独立于离线构建。
+            if str(root) not in sys.path:
+                sys.path.insert(0, str(root))
+            from tools.distribution import prepare
+            manifest["third_party"] = prepare(source, bundle, root / "builds/third-party-sources", directory)
             manifest["exe_sha256"] = hashlib.sha256((bundle / "E7BookmarkBot.exe").read_bytes()).hexdigest()
         manifest.update(status="passed", finished_at=stamp())
         write_json(report, manifest)

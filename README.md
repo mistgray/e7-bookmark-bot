@@ -68,4 +68,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\setup.ps1
 
 </details>
 
-本项目自行编写的代码采用 [MIT 许可证](LICENSE)。功能设计参考及第三方素材说明见 [NOTICE](NOTICE.md)。
+本项目自行编写的代码采用 [MIT 许可证](LICENSE)。运行库的许可及对应源码说明见 [第三方组件](third_party/README.md)，功能设计参考及游戏素材说明见 [NOTICE](NOTICE.md)。

@@ -1376,6 +1376,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.repository_link.setWordWrap(True)
         self.repository_link.setStyleSheet("font-size:13px;")
         self.about_layout.addWidget(self.repository_link)
+        license_url = QtCore.QUrl.fromLocalFile(str(paths.app_root() / 'third_party/README.md')).toString()
+        licenses = QtWidgets.QLabel('界面使用 Qt/PySide6（LGPLv3） · '
+            '<a href="%s" style="color:#159BDD;">第三方许可与源码说明</a>' % html.escape(license_url))
+        licenses.setOpenExternalLinks(True)
+        licenses.setWordWrap(True)
+        licenses.setStyleSheet("font-size:12px; color:#7C8494;")
+        self.about_layout.addWidget(licenses)
         self.about_layout.addStretch(1)
 
         btns = QtWidgets.QHBoxLayout()

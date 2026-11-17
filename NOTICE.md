@@ -4,6 +4,12 @@
 
 本项目自行编写的代码采用 MIT 许可证，完整条款见 [LICENSE](LICENSE)。
 
+## 随包运行库
+
+界面使用 Qt／PySide6／Shiboken 的 LGPLv3 开源版本。Python、NumPy、Pillow、OpenCV 及其附带组件保留各自的许可与版权。完整清单、许可原文和对应源码获取方式见 [第三方组件与许可](third_party/README.md)。
+
+分发使用包时，同时提供构建生成的 `E7BookmarkBot-third-party-sources.zip`；其中保存本版 Qt／PySide6 对应源码，具体见 [源码与库替换说明](third_party/SOURCES.md)。
+
 ## 参考项目
 
 - [boluokk/e7Helper](https://github.com/boluokk/e7Helper)：项目起步阶段了解商店自动化流程和识别方式时的参考。其公开仓库采用 Apache-2.0，许可文本见 [原项目 LICENSE](https://github.com/boluokk/e7Helper/blob/master/LICENSE)。

@@ -38,6 +38,7 @@ Android/APK 暂无开发计划；其他模拟器有明确需求时再评估。
 | `gui/icons/`、`gui/onboard/`、`gui/icon.ico` | 当前界面资源 |
 | `tests/` | 离线回归；必要样本位于 `tests/fixtures/` |
 | `tools/` | 维护入口、环境探测与点位校准工具 |
+| `third_party/` | 已核对的运行组件、许可原文、源码来源与库替换说明 |
 | `data/` | 源码运行时的本地数据，不加入 Git；打包程序使用其自身目录下的 `data/` |
 
 旧 CustomTkinter 文件已退出现行源码。v2.x 是评估后放弃的内部原型，未正式投入使用；v3.0 起转为 PySide6。历史编号不重新编排。
@@ -116,6 +117,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 
 构建流程为：核对环境与提交状态、复制源码、完整回归、PyInstaller 打包、生成程序自检、写入构建记录。默认要求源码已提交；本地开发预览可加 `-AllowDirty`，报告会保留未提交标记。
 
+首次构建或更换构建机器时，先准备对应源码缓存：
+
+```powershell
+.\.venv\Scripts\python.exe -B .\tools\distribution.py fetch
+```
+
+该命令按 `third_party/manifest.json` 从官方来源下载并核对 SHA256，缓存在 `builds/third-party-sources/`；不执行下载代码或改变依赖。之后构建保持离线，缺少源码、许可文本被改动、依赖版本变化或收进未核对的 Qt 库时停止交付。更新依赖时重新核对清单与原始资料。
+
 | 输出 | 内容 |
 |---|---|
 | `builds/build-<时间编号>/source/` | 本次源码副本 |
@@ -123,8 +132,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1
 | `build.log`、`selftest.log` | 构建及程序自检输出 |
 | `manifest.json` | 提交、源码哈希、环境、结果及失败原因 |
 | `dist/E7BookmarkBot/` | 通过验证后可交付的完整程序目录，含许可证、声明及 `build-manifest.json` |
+| `E7BookmarkBot-third-party-sources.zip` | 与使用包一同提供的 Qt／PySide6 对应源码；SHA256 记入构建记录 |
 
 每次使用独立目录。构建不自动覆盖 `release/`；测试失败或自检不符时不会标记成功。分发完整目录，不能只复制 exe。
+
+正式分发时，将使用包与对应源码包放在同一下载位置；源码获取与库替换说明统一见 [第三方说明](../third_party/SOURCES.md)。设置中的“关于与联系”提供许可入口。
 
 `release/E7BookmarkBot/` 是本机当前使用的程序，与 GitHub 上的对外发布是两个概念。安装新版本时先核对程序状态、保留旧包、配置及完整 `data/`，避免把运行数据随旧程序移走。对外发布的时间、版本标签、试用范围和下载载体由后续发布工作确定，不因一次推送或本地构建自动变为已公开。
 

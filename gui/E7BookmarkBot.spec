@@ -32,7 +32,7 @@ try:
         binaries=[],
         datas=datas,
         hiddenimports=[],
-        hookspath=[],
+        hookspath=[os.path.join(ROOT, "tools/pyinstaller_hooks")],
         hooksconfig={},
         runtime_hooks=[],
         excludes=[

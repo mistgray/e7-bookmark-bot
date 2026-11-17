@@ -12,3 +12,5 @@ LICENSE text eol=lf
 *.bat text eol=crlf
 *.png binary
 *.ico binary
+# Preserve the hashes and exact original bytes of upstream license notices.
+/third_party/licenses/** -text -whitespace
