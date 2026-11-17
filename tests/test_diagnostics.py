@@ -170,10 +170,31 @@ class DiagnosticTests(unittest.TestCase):
         report = self.reports()['terminal'][1]
         self.assertEqual(report['unconfirmed_refresh']['before'], 13050)
         self.assertEqual(report['outcome']['status'], 'stopped')
+        self.assertIn('未确认本次刷新', self.bot.end_reason)
+        self.assertIn('天空石消耗', self.bot.end_reason)
+        self.assertEqual(report['outcome']['reason'], self.bot.end_reason)
         self.assertEqual(self.bot.stats.refreshes, 0)
         self.assertEqual(self.bot.stats.spent_diamond, 0)
         self.dev.screenshot.assert_not_called()
         self.dev.tap.assert_not_called()
+
+    def test_stop_with_pending_free_refresh_also_preserves_an_unconfirmed_reason(self):
+        self.bot._pending_refresh = SimpleNamespace(
+            pending={'paid':False, 'before':13050}, observe_refresh=Mock())
+        self.stop_run()
+        self.assertIn('未确认本次免费刷新', self.bot.end_reason)
+        self.assertEqual(self.bot.stats.refreshes, 0)
+        self.assertEqual(self.bot.stats.spent_diamond, 0)
+        self.dev.screenshot.assert_not_called()
+        self.dev.tap.assert_not_called()
+
+    def test_pending_refresh_keeps_an_existing_failure_reason(self):
+        self.bot._pending_refresh = SimpleNamespace(
+            pending={'paid':True, 'before':13050}, observe_refresh=Mock())
+        self.bot.end_reason = '无法恢复商店，本次刷新仍待核实'
+        self.stop_run()
+        self.assertEqual(self.bot.end_reason, '无法恢复商店，本次刷新仍待核实')
+        self.assertEqual(self.reports()['terminal'][1]['outcome']['reason'], self.bot.end_reason)
 
     def test_stop_with_pending_purchase_saves_one_report_and_preserves_stats(self):
         self.bot._pending_purchase = dict(name='mul_神秘奖牌', button=(1180, 469),

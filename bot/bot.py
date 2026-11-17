@@ -1915,7 +1915,12 @@ class BookmarkBot:
                     self._pending_refresh.observe_refresh()
                 tracker = self._pending_refresh or self._fast
                 if tracker is not None and tracker.pending is not None:
-                    self.log("[!] 已发送刷新确认，但结束前未能确认天空石消耗；这一次刷新暂未计入统计")
+                    unconfirmed = ("结束前未确认本次刷新，暂未计入刷取次数和天空石消耗"
+                                   if tracker.pending.get("paid") else
+                                   "结束前未确认本次免费刷新，暂未计入刷取次数")
+                    if not self.end_reason:
+                        self.end_reason = unconfirmed
+                    self.log("[!] " + unconfirmed)
                     self.save_anomaly('refresh_unconfirmed')
                 self.settlement()
             finally:

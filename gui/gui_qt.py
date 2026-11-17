@@ -763,6 +763,12 @@ class SettlementPanel(QtWidgets.QWidget):
                 warning.setWordWrap(True)
                 warning.setStyleSheet("font-size:13px; color:#B7791F;")
                 lay.addWidget(warning)
+        elif s.get("end_reason"):
+            warning = QtWidgets.QLabel("仅显示已确认的数据，本局不计入汇总。\n" + s["end_reason"])
+            warning.setTextFormat(QtCore.Qt.PlainText)
+            warning.setWordWrap(True)
+            warning.setStyleSheet("font-size:13px; color:#B7791F;")
+            lay.addWidget(warning)
         # 两列产出使用相同对齐，抽数优先，概率和单项运势紧随各自道具。
         outputs = QtWidgets.QHBoxLayout()
         outputs.setSpacing(24)
@@ -906,9 +912,9 @@ ONBOARD_STEPS = [
      "「设备设置 → 显示」→ 分辨率设置为「1280 × 720, 240 DPI」。\n"
      "助手所有识别坐标都基于此分辨率, 其它分辨率无法工作。"),
     ("onboard/3_click_fx.png", "关闭画面点击效果",
-     "「MuMu 设置 → 效果」→ 「画面点击效果」选择「关」, 减少画面识别干扰。"),
+     "「游戏设置 → 效果」→ 「画面点击效果」选择「关」, 减少画面识别干扰。"),
     ("onboard/4_lobby_mode.png", "关闭大厅观赏模式",
-     "「MuMu 设置 → 游戏详细设置」→ 「大厅观赏模式」选择「关」。\n"
+     "「游戏设置 → 游戏详细设置」→ 「大厅观赏模式」选择「关」。\n"
      "开启后大厅菜单无法被助手操作, 会导致启动失败。"),
     ("onboard/5_cafe.png", "将大厅壁纸设为咖啡馆",
      "游戏内打开「大厅设置」→ 选择「咖啡馆」→ 点「设为大厅」。\n"
@@ -1040,7 +1046,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         features.setVerticalSpacing(22)
         for index, (title, text) in enumerate((
                 ("一键刷取", "选好次数，即可开始"),
-                ("模拟器外部运行", "不注入游戏，模拟器内零占用"),
+                ("模拟器外部运行", "电脑端运行，通过截图与点击操作"),
                 ("掉线自动恢复", "自动处理掉线、公告与未知弹窗"),
                 ("多重识别校验", "减少画面干扰，校验当前页面"),
                 ("自动启动游戏", "模拟器和游戏没开，也能开始"),
@@ -1057,8 +1063,8 @@ class OnboardingDialog(QtWidgets.QDialog):
             features.addLayout(item, index // 2, index % 2)
         v.addLayout(features)
         v.addStretch(1)
-        warn = QtWidgets.QLabel("提示: 使用任何第三方助手均存在被封号的理论风险 (概率很小)，"
-                                "是否使用请自行斟酌并承担相应后果。")
+        warn = QtWidgets.QLabel("提示：自动化操作存在账号限制、封禁及误操作风险。"
+                                "请先阅读随附 NOTICE.md 中的风险与免责声明，再自行决定是否使用。")
         warn.setWordWrap(True)
         warn.setStyleSheet("font-size:11px; color:#9AA0AC;")
         v.addWidget(warn)
@@ -1148,7 +1154,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         for number, title, text in (
                 ("01", "选择次数", "在主界面左侧选择预设，或输入自定义次数。"),
                 ("02", "开始刷取", "模拟器和游戏未开启也可直接开始，助手会自行拉起。"),
-                ("03", "随时切换简洁模式", "运行中点击右上角「简洁」，也可以随时停止。")):
+                ("03", "随时切换简洁模式", "点击右上角的收起图标可切换简洁模式，运行中可随时停止。")):
             title_label = QtWidgets.QLabel(number + "  " + title)
             title_label.setStyleSheet("font-size:13px; font-weight:600; color:#34465A;")
             detail = QtWidgets.QLabel(text)
@@ -1157,7 +1163,7 @@ class OnboardingDialog(QtWidgets.QDialog):
             v.addWidget(title_label)
             v.addWidget(detail)
         v.addStretch(1)
-        tip = QtWidgets.QLabel("可在游戏任意页面启动，推荐从大厅或商店开始。")
+        tip = QtWidgets.QLabel("开始前请确认账号已登录，推荐从大厅或商店开始。")
         tip.setWordWrap(True)
         tip.setStyleSheet("font-size:12px; color:#7C8494;")
         v.addWidget(tip)

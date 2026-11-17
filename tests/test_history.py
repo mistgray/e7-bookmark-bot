@@ -11,7 +11,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtWidgets, QtTest
 from bot.records import DataStore
-from bot.history import evaluate, record_evaluation, record_stats
+from bot.history import evaluate, record_evaluation, record_stats, record_status
 from bot.items import FRIEND_TARGET
 from gui import gui_qt as gui
 
@@ -192,6 +192,40 @@ class HistoryTests(unittest.TestCase):
         all_rows = self.store.history_page(include_abnormal=True)
         self.assertEqual(all_rows["count"], 5)
         self.assertEqual(all_rows["summary"], default["summary"])
+
+    def test_unconfirmed_stop_is_visible_as_abnormal_and_excluded_from_all_aggregates(self):
+        normal = self.run_record(n=20, bk=0, md=0)
+        reason = '结束前未确认本次刷新，暂未计入刷取次数和天空石消耗'
+        pending = self.run_record(n=16, bk=0, md=0, status='stopped', reason=reason)
+        default = self.store.history_page()
+        self.assertEqual([row['id'] for row in default['rows']], [normal.id])
+        overview = self.store.history_overview()
+        self.assertEqual(overview['summary']['refreshes'], 20)
+        self.assertEqual(overview['summary']['diamonds'], 60)
+        self.assertEqual(overview['recent']['refreshes'], 20)
+        self.assertEqual(len(overview['trend']), 1)
+        visible = self.store.history_page(include_abnormal=True)
+        self.assertEqual({row['id'] for row in visible['rows']}, {normal.id, pending.id})
+        record = self.store.history_record(pending.id)
+        self.assertEqual(record['refreshes'], 16)
+        self.assertEqual(record['diamonds'], 48)
+        self.assertEqual(record_status(record), '待核实')
+        self.assertEqual(record_status(self.store.history_record(normal.id)), '完成')
+        panels = (
+            gui.SettlementPanel(None, dict(record_stats(record), end_reason=reason), stopped=True),
+            gui.SettlementPanel(None, record_stats(record), stopped=True, history=record),
+        )
+        try:
+            for panel in panels:
+                warnings = [label for label in panel.findChildren(QtWidgets.QLabel)
+                            if reason in label.text()]
+                self.assertEqual(len(warnings), 1)
+                self.assertEqual(warnings[0].textFormat(), gui.QtCore.Qt.PlainText)
+                self.assertTrue(warnings[0].wordWrap())
+                self.assertIn('不计入', warnings[0].text())
+        finally:
+            for panel in panels:
+                panel.close()
 
     def test_time_filters_affect_rows_and_cumulative_together(self):
         self.run_record(days=1)

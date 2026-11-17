@@ -99,6 +99,6 @@ def record_stats(record):
 
 def record_status(record):
     if record["status"] in ("completed", "stopped") and record.get("error"):
-        return "数据保存异常"
+        return "待核实" if record["status"] == "stopped" else "数据保存异常"
     return {"completed": "完成", "stopped": "已停止", "failed": "失败",
             "interrupted": "异常中断"}.get(record["status"], record["status"])

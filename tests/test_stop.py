@@ -118,6 +118,44 @@ class StopTests(unittest.TestCase):
             with self.assertRaises(BotStopped):
                 bot._check_stop()
 
+    def test_worker_preserves_unconfirmed_stop_in_history_and_settlement(self):
+        reason = '结束前未确认本次刷新，暂未计入刷取次数和天空石消耗'
+        stats = {'refreshes': 16, 'spent_diamond': 48, 'found': {}, 'spent_gold': 0}
+        done, logs, saved = [], [], []
+        app = self._fake_app(done, logs)
+        app._active_session = SimpleNamespace(finish=lambda *args: saved.append(args))
+
+        class FakeDevice:
+            def __init__(self, **kwargs):
+                pass
+
+            def is_running(self):
+                return True
+
+            def connect(self):
+                return True
+
+            def close(self):
+                pass
+
+        class FakeBot:
+            end_status = 'stopped'
+            end_reason = reason
+            stats = SimpleNamespace(as_dict=lambda: stats)
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self):
+                pass
+
+        with patch.object(gui_qt, 'Device', FakeDevice), \
+             patch.object(gui_qt, 'BookmarkBot', FakeBot):
+            gui_qt.App._worker(app, 20, False, threading.Event())
+        self.assertEqual(saved, [(stats, 'stopped', reason)])
+        self.assertEqual(done, [dict(stats, end_status='stopped', end_reason=reason)])
+        self.assertIsNone(app.bot)
+
     def test_stop_during_foreground_wait_does_not_launch_game(self):
         event = threading.Event()
         bot = BookmarkBot.__new__(BookmarkBot)
