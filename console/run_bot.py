@@ -31,7 +31,7 @@ def main():
     ap.add_argument("--mumu-dir", default=None)
     ap.add_argument("--points", default=str(paths.points_file()))
     ap.add_argument("--max-refresh", type=int, default=200)
-    ap.add_argument("--rest-every", type=int, default=50)
+    ap.add_argument("--rest-every", type=int, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--dry-run", action="store_true",
                     help="只扫描识别, 不真买不刷新")
     ap.add_argument("--ref", action="store_true",
@@ -65,6 +65,8 @@ def main():
     dev = None
     status, reason = "failed", ""
     try:
+        if args.rest_every is not None:
+            log("[!] 参数 --rest-every 已停用，已忽略本次设置。")
         dev = Device(index=args.index, mumu_dir=mumu_dir, log=log)
 
         if not dev.is_running():
@@ -84,7 +86,6 @@ def main():
         log("[ok] 模拟器已连接: %s" % dev.serial)
 
         cfg = {"max_refresh": args.max_refresh,
-               "rest_every": args.rest_every,
                "dry_run": args.dry_run,
                "ref_enabled": args.ref, "session": session}
         cfg["fast_mode"] = (bool(preferences.get("fast_mode", True))

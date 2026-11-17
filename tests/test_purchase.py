@@ -58,6 +58,7 @@ class PurchaseTests(unittest.TestCase):
         self.assertFalse(self.bot._observe_purchase())
         self.assertEqual(self.bot.stats.found[NAME], 1)
         self.assertEqual(self.dev.tap.call_count, 2)
+        self.assertFalse(any('金币余额' in call.args[0] for call in self.bot.log.call_args_list))
 
     def test_failed_confirmation_input_never_records_unsold_item_or_retries_payment(self):
         self.dev.tap.side_effect = [True, False]
@@ -261,6 +262,8 @@ class PurchaseTests(unittest.TestCase):
         self.assertEqual(self.dev.tap.call_count, 2)
         self.assertIn('未确认', self.bot.end_reason)
         self.assertEqual(self.bot.stats.found[NAME], 0)
+        self.assertTrue(any('金币余额' in call.args[0] for call in self.bot.log.call_args_list))
+        self.assertNotIn('金币不足', self.bot.end_reason)
 
     def test_history_event_uses_confirmed_refresh_index_and_is_written_once(self):
         store = DataStore(Path(self.temp.name) / 'data')

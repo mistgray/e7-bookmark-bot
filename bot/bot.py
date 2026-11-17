@@ -126,8 +126,6 @@ class BookmarkBot:
         self.v = Vision(self.p, tol=16, log=log)
         self.cfg = {
             "max_refresh": 200,          # 刷新次数上限 (也是用户的停止手段)
-            "rest_every": 50,            # (已弃用: 长休息机制删除, 仅保留随机小停顿)
-            "rest_range": (15, 60),
             "targets": TARGETS_ALL,
             "save_dir": None,
             "soft_recover_deadline": 120,
@@ -385,6 +383,7 @@ class BookmarkBot:
         quantity = "未能读取" if last_value is None else str(last_value)
         self.end_reason = "游戏恢复后仍无法确认上一次刷新结果（天空石 %s → %s），停止本局并保留已确认统计" % (before, quantity)
         self.log("[!] " + self.end_reason)
+        self.log("[!] 请检查游戏中的天空石余额和提示，确认是否因天空石不足而无法刷新。")
         return False
 
     def request_stop(self):
@@ -1453,7 +1452,7 @@ class BookmarkBot:
             opened = self.wait_for(lambda v: v.cmp(BUY_POPUP) is not None,
                                    timeout=8, desc="购买确认弹窗")
         if not opened:
-            self.log("[!] 弹窗未出现, 跳过")
+            self.log("[!] 未能确认购买弹窗，跳过本次；请检查金币余额及游戏提示。")
             return False
         self._pause(0.4)
         self._check_stop()
@@ -1494,6 +1493,7 @@ class BookmarkBot:
                 return True
             self._pause(.12)
         label = name.removeprefix("mul_")
+        self.log("[!] 请检查游戏中的金币余额和提示，确认是否因金币不足而无法购买。")
         raise PurchaseUnconfirmed("%s购买结果未确认，停止本局；本次暂未计入产出和金币消耗" % label)
 
     def _observe_purchase(self):
@@ -1872,6 +1872,7 @@ class BookmarkBot:
                     if self._refresh_fails >= 3:
                         self.log("[refresh] 连续 %d 次未生效, 尝试恢复 ..." %
                                  self._refresh_fails)
+                        self.log("[!] 请检查游戏中的天空石余额和提示，确认是否因天空石不足而无法刷新。")
                         if not self.ensure_ready():
                             self.log("[X] 恢复失败, 退出")
                             self.end_reason = "刷新连续失败且无法恢复商店"

@@ -86,6 +86,8 @@ class RestartRecoveryTests(unittest.TestCase):
         self.assertIsNotNone(self.fast.pending)
         self.assertEqual(self.bot.stats.refreshes,0)
         self.assertEqual(self.bot.stats.spent_diamond,0)
+        self.assertTrue(any('天空石余额' in call.args[0] for call in self.bot.log.call_args_list))
+        self.assertNotIn('天空石不足',self.bot.end_reason)
 
     def test_delayed_resource_change_after_recovery_is_counted_once(self):
         for delay in (5, 10, 20):

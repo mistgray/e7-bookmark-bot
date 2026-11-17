@@ -87,7 +87,7 @@ def _precheck(log):
         log("[ok] 实例 0 运行中")
 
     if not dev.connect():
-        log("[X] adb 连接失败 (可在模拟器 设置中心-其他 里确认 ROOT 已开)")
+        log("[X] ADB 连接失败，请检查 MuMu 路径和模拟器连接，重启模拟器后重试。")
         return False, None
     log("[ok] adb 已连接: %s" % dev.serial)
 
