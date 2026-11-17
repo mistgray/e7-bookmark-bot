@@ -1,6 +1,6 @@
 # e7 书签助手
 
-> **适用范围：Windows 64 位电脑＋MuMu 模拟器＋《第七史诗》国服。**
+> **适用范围：Windows 10/11 64 位电脑＋MuMu 模拟器＋《第七史诗》国服。**
 
 自动刷新秘密商店，购买誓约书签、神秘奖牌，并记录刷取结果与运势。
 
@@ -16,7 +16,9 @@
 
 ## 开始使用
 
-1. 保留完整的 `E7BookmarkBot` 文件夹，运行其中的 `E7BookmarkBot.exe`。
+使用包已包含 Python、界面和识图运行库，**无需另外安装 Python、Git 或开发依赖**；MuMu 和游戏需要自行安装。将压缩包完整解压到可写入的文件夹后使用。
+
+1. 保留完整的 `E7BookmarkBot` 文件夹，运行其中的 `E7BookmarkBot.exe`，不要只复制 exe。
 2. 首次启动按引导选择 MuMu 路径并完成设置。
 3. 选择刷取次数，确认资源消耗后开始。
 
@@ -43,6 +45,12 @@
 如果旧版数据仍保存在 `%LOCALAPPDATA%/E7Helper`，迁移前先关闭助手，将该目录的完整内容迁入新程序旁的 `data/`，再启动新版；已有数据的目标目录需要先核对，避免覆盖。
 
 刷取、恢复、运势和统计的详细规则见 [机制说明](docs/behavior.md)。
+
+## 联系与反馈
+
+项目地址：[mistgray/e7-bookmark-bot](https://github.com/mistgray/e7-bookmark-bot)。
+
+反馈问题时请附上助手版本、Windows 与 MuMu 版本、错误提示及相关日志片段。分享日志或截图前，请隐藏账号和其他个人信息。
 
 <details>
 <summary>从源码运行（可选）</summary>

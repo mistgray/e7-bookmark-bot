@@ -1249,7 +1249,7 @@ class OnboardingDialog(QtWidgets.QDialog):
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    """设置 (config.json): MuMu 路径 + 运行偏好。"""
+    """运行设置与项目联系信息。"""
 
     def __init__(self, parent, cfg):
         super().__init__(parent)
@@ -1259,8 +1259,19 @@ class SettingsDialog(QtWidgets.QDialog):
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
         self.show_luck_pct_result = bool(cfg.get("show_luck_pct", False))
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.setContentsMargins(28, 22, 28, 16)
+        shell = QtWidgets.QVBoxLayout(self)
+        shell.setContentsMargins(28, 18, 28, 16)
+        shell.setSpacing(14)
+        self.tabs = QtWidgets.QTabWidget()
+        self.tabs.setStyleSheet("QTabWidget::pane { border:none; }"
+            "QTabBar::tab { color:#7C8494; padding:9px 16px; margin-right:8px;"
+            "border-bottom:2px solid transparent; }"
+            "QTabBar::tab:selected { color:#168BD1; border-bottom:2px solid #1E9FE8; }")
+        shell.addWidget(self.tabs, 1)
+        general = QtWidgets.QWidget()
+        self.tabs.addTab(general, "常规设置")
+        lay = QtWidgets.QVBoxLayout(general)
+        lay.setContentsMargins(0, 12, 0, 0)
         lay.setSpacing(10)
 
         s1 = QtWidgets.QLabel("MuMu 路径")
@@ -1339,6 +1350,34 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addLayout(cleanup_row)
         lay.addStretch(1)
 
+        about = QtWidgets.QWidget()
+        self.tabs.addTab(about, "关于与联系")
+        self.about_layout = QtWidgets.QVBoxLayout(about)
+        self.about_layout.setContentsMargins(0, 22, 0, 0)
+        self.about_layout.setSpacing(14)
+        product = QtWidgets.QLabel(APP_TITLE)
+        product.setStyleSheet("font-size:22px; font-weight:600; color:#1A1F2B;")
+        self.about_layout.addWidget(product)
+        version = QtWidgets.QLabel("当前版本  %s" % VERSION)
+        version.setStyleSheet("font-size:13px; color:#697487;")
+        self.about_layout.addWidget(version)
+        self.about_layout.addSpacing(12)
+        contact = QtWidgets.QLabel("联系与反馈")
+        contact.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
+        self.about_layout.addWidget(contact)
+        self.contact_label = QtWidgets.QLabel("项目反馈请使用 GitHub Issues")
+        self.contact_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.contact_label.setStyleSheet("font-size:14px; color:#34465A;")
+        self.about_layout.addWidget(self.contact_label)
+        self.repository_link = QtWidgets.QLabel(
+            '<a href="https://github.com/mistgray/e7-bookmark-bot" style="color:#159BDD;">'
+            'GitHub · mistgray/e7-bookmark-bot</a>')
+        self.repository_link.setOpenExternalLinks(True)
+        self.repository_link.setWordWrap(True)
+        self.repository_link.setStyleSheet("font-size:13px;")
+        self.about_layout.addWidget(self.repository_link)
+        self.about_layout.addStretch(1)
+
         btns = QtWidgets.QHBoxLayout()
         b_cancel = FeedbackButton("取消")
         b_cancel.setObjectName("ghost")
@@ -1353,7 +1392,7 @@ class SettingsDialog(QtWidgets.QDialog):
         b_save.setCursor(QtCore.Qt.PointingHandCursor)
         b_save.clicked.connect(self._save)
         btns.addWidget(b_save)
-        lay.addLayout(btns)
+        shell.addLayout(btns)
 
     def _check(self):
         d = self.ent_mumu.text().strip()
