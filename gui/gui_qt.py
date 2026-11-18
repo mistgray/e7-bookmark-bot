@@ -52,6 +52,7 @@ from pathlib import Path
 from bot import paths
 from bot.bot import BookmarkBot, BotStopped
 from bot.device import Device, GAME_PKG
+from bot.mumu import MuMuError, find_mumu
 from bot.luck import luck, luck_single, fmt_pct
 from bot.records import APP_VERSION, open_store
 from bot.history import record_evaluation, record_stats, record_status
@@ -1073,8 +1074,8 @@ class OnboardingDialog(QtWidgets.QDialog):
     def _page_paths(self, mumu_dir):
         pg, v = self._new_page("路径配置", "连接 MuMu 模拟器")
         desc = QtWidgets.QLabel(
-            "选择 MuMu 安装目录下的 nx_main 文件夹。\n"
-            "目录中应包含 MuMuManager.exe，助手通过它控制模拟器。")
+            "可以自动搜索，也可以选择 MuMu 的安装目录。\n"
+            "助手会检查管理程序和 adb.exe 是否齐全。")
         desc.setStyleSheet("font-size:13px; color:#697487;")
         desc.setWordWrap(True)
         v.addWidget(desc)
@@ -1110,8 +1111,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         v.addWidget(self.lbl_find)
         v.addStretch(1)
         note = QtWidgets.QLabel("找不到安装位置？可先尝试自动搜索。\n"
-                                "也可以跳过此步，启动时会搜索常见安装位置；"
-                                "路径配置不当时将无法刷取。")
+                                "也可以跳过此步，由助手在运行时搜索。")
         note.setWordWrap(True)
         note.setStyleSheet("font-size:12px; color:#7C8494;")
         v.addWidget(note)
@@ -1173,18 +1173,18 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.stack.addWidget(pg)
 
     def _browse_mumu(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择 nx_main 目录")
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择 MuMu 安装目录")
         if d:
             self.ent_mumu.setText(d.replace("/", "\\"))
 
     def _auto_find(self):
-        from bot.device import MUMU_GUESS
-        for d in MUMU_GUESS:
-            if d and (Path(d) / "MuMuManager.exe").exists():
-                self.ent_mumu.setText(d)
-                self.lbl_find.setText("已找到: " + d)
-                return
-        self.lbl_find.setText("未在常见位置找到, 请手动浏览选择")
+        manager, adb = find_mumu()
+        if manager and adb:
+            self._path_skipped = False
+            self.ent_mumu.setText(str(manager.parent))
+            self._sync()
+        else:
+            self.lbl_find.setText("未找到可用的 MuMu 安装，请手动浏览选择。")
 
     def _go_prev(self):
         i = self.stack.currentIndex() - 1
@@ -1193,13 +1193,13 @@ class OnboardingDialog(QtWidgets.QDialog):
 
     def _mumu_valid(self):
         d = self.ent_mumu.text().strip()
-        return bool(d) and (Path(d) / "MuMuManager.exe").exists()
+        return bool(d) and all(find_mumu(d))
 
     def _skip_paths(self):
         ret = QtWidgets.QMessageBox.question(
             self, "跳过路径配置",
-            "跳过后每次启动都会自动搜索常见安装位置;\n"
-            "若最终路径配置不当, 助手将无法控制模拟器、无法刷取。\n\n确定跳过吗?")
+            "跳过后由助手在运行时搜索 MuMu。\n"
+            "也可以之后在设置中选择安装目录。\n\n确定跳过吗？")
         if ret == QtWidgets.QMessageBox.Yes:
             self._path_skipped = True
             self._sync()
@@ -1237,8 +1237,8 @@ class OnboardingDialog(QtWidgets.QDialog):
                                            "border-radius:6px; padding:10px 12px;")
             else:
                 ok_s = self._mumu_valid()
-                self.lbl_find.setText("已验证 MuMuManager.exe" if ok_s
-                                      else "未找到 MuMuManager.exe，请检查路径")
+                self.lbl_find.setText("已找到 MuMu 管理程序和 adb.exe" if ok_s
+                                      else "请选择包含 MuMu 管理程序和 adb.exe 的安装目录。")
                 self.lbl_find.setStyleSheet("font-size:12px; color:%s; background:%s;"
                                            "border-radius:6px; padding:10px 12px;"
                                            % ("#21A65A" if ok_s else "#D64553",
@@ -1256,6 +1256,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setWindowTitle("设置")
         self.setFixedSize(560, 585)
         self.mumu_dir_result = cfg.get("mumu_dir", "")
+        self.mumu_index_result = cfg.get("mumu_index")
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
         self.show_luck_pct_result = bool(cfg.get("show_luck_pct", False))
@@ -1278,8 +1279,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s1.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s1)
         desc = QtWidgets.QLabel(
-            "MuMu 安装目录下的 nx_main 目录 (内含 MuMuManager.exe)。\n"
-            "留空 = 每次启动自动搜索常见安装位置。")
+            "选择 MuMu 安装目录，也可以直接选择 nx_main 文件夹。")
         desc.setStyleSheet("font-size:12px; color:#7C8494;")
         lay.addWidget(desc)
         row = QtWidgets.QHBoxLayout()
@@ -1304,6 +1304,22 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addWidget(self.lbl_state)
         self.ent_mumu.textChanged.connect(self._check)
         self._check()
+
+        instance_row = QtWidgets.QHBoxLayout()
+        instance_row.addWidget(QtWidgets.QLabel("实例编号"))
+        initial = self.mumu_index_result
+        self.ent_instance = QtWidgets.QLineEdit(str(initial) if type(initial) is int else "")
+        validator = QtGui.QIntValidator(0, 2147483647, self.ent_instance)
+        locale = QtCore.QLocale.c()
+        locale.setNumberOptions(QtCore.QLocale.RejectGroupSeparator)
+        validator.setLocale(locale)
+        self.ent_instance.setValidator(validator)
+        self.ent_instance.setPlaceholderText("留空时自动选择唯一实例")
+        self.ent_instance.setToolTip("多开时请填写要刷取的 MuMu 实例编号。")
+        self.ent_instance.setFixedHeight(34)
+        instance_row.addWidget(self.ent_instance, 1)
+        lay.addLayout(instance_row)
+        self.ent_mumu.textChanged.connect(self.ent_instance.clear)
 
         lay.addSpacing(6)
         s2 = QtWidgets.QLabel("运行与显示")
@@ -1406,25 +1422,27 @@ class SettingsDialog(QtWidgets.QDialog):
         if not d:
             self.lbl_state.setText("留空 = 自动搜索")
             self.lbl_state.setStyleSheet("font-size:11px; color:#9AA0AC;")
-        elif (Path(d) / "MuMuManager.exe").exists():
-            self.lbl_state.setText("✔ 已验证 MuMuManager.exe")
+        elif all(find_mumu(d)):
+            self.lbl_state.setText("已找到 MuMu 管理程序和 adb.exe")
             self.lbl_state.setStyleSheet("font-size:11px; color:#21A65A;")
         else:
-            self.lbl_state.setText("✗ 未找到 MuMuManager.exe, 请检查路径")
+            self.lbl_state.setText("目录中缺少 MuMu 管理程序或 adb.exe")
             self.lbl_state.setStyleSheet("font-size:11px; color:#D64553;")
 
     def _browse(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择 nx_main 目录")
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "选择 MuMu 安装目录")
         if d:
             self.ent_mumu.setText(d.replace("/", "\\"))
 
     def _auto(self):
-        from bot.device import MUMU_GUESS
-        for d in MUMU_GUESS:
-            if d and (Path(d) / "MuMuManager.exe").exists():
-                self.ent_mumu.setText(d)
-                return
-        self.lbl_state.setText("未在常见位置找到, 请手动浏览选择")
+        manager, adb = find_mumu()
+        if manager and adb:
+            current = self.ent_mumu.text().strip()
+            if not current or find_mumu(current)[0] != manager:
+                self.ent_mumu.setText(str(manager.parent))
+            self._check()
+        else:
+            self.lbl_state.setText("未找到可用的 MuMu 安装，请手动浏览选择。")
 
     def _open_logs(self):
         try:
@@ -1436,7 +1454,19 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "打开日志文件夹", "无法打开日志文件夹，请手动访问上方路径。")
 
     def _save(self):
-        self.mumu_dir_result = self.ent_mumu.text().strip()
+        directory = self.ent_mumu.text().strip()
+        index = self.ent_instance.text().strip()
+        if index:
+            if not self.ent_instance.hasAcceptableInput():
+                QtWidgets.QMessageBox.warning(self, "实例编号", "请输入有效的 MuMu 实例编号。")
+                return
+            manager, adb = find_mumu(directory or None)
+            if not (manager and adb):
+                QtWidgets.QMessageBox.warning(self, "MuMu 路径", "请先选择可用的 MuMu 安装目录。")
+                return
+            directory = str(manager.parent)
+        self.mumu_dir_result = directory
+        self.mumu_index_result = int(index) if index else None
         self.auto_compact_result = self.var_auto_compact.isChecked()
         self.start_compact_result = self.var_start_compact.isChecked()
         self.show_luck_pct_result = self.var_luck_pct.isChecked()
@@ -2042,7 +2072,7 @@ class App(QtWidgets.QMainWindow):
     def _open_settings(self):
         dlg = SettingsDialog(self, self._cfg)
         if dlg.exec():
-            self._cfg["mumu_dir"] = dlg.mumu_dir_result
+            self._cfg.update(mumu_dir=dlg.mumu_dir_result, mumu_index=dlg.mumu_index_result)
             self._cfg["auto_compact"] = dlg.auto_compact_result
             self._cfg["start_compact"] = dlg.start_compact_result
             self._cfg["show_luck_pct"] = dlg.show_luck_pct_result
@@ -2050,6 +2080,8 @@ class App(QtWidgets.QMainWindow):
             if getattr(self, "_last_luck", None) is not None:
                 self._display_luck(self._last_luck)
             self._append_log("[ok] 设置已保存")
+            if self._env_timer.isActive():
+                self._check_env_bg()
 
     def _apply_startup_mode(self):
         if self._cfg.get("onboarded") and self._cfg.get("start_compact") and not self._compact:
@@ -2059,6 +2091,8 @@ class App(QtWidgets.QMainWindow):
         dlg = OnboardingDialog(self, self._cfg.get("mumu_dir", ""))
         dlg.exec()
         if dlg.result():
+            if self._cfg.get("mumu_dir", "") != dlg.mumu_dir_result:
+                self._cfg.pop("mumu_index", None)
             self._cfg.update({"onboarded": True, "mumu_dir": dlg.mumu_dir_result})
             save_config(self._cfg)
             self._append_log("[ok] 引导完成, 配置已保存。可随时展开「调试选项」重新阅读。")
@@ -2359,7 +2393,7 @@ class App(QtWidgets.QMainWindow):
         self._start_run(int(raw))
 
     def _start_run(self, count):
-        if not self._env_ok:
+        if not self._env_ok and not (self._last_env and self._last_env[2]):
             self._append_log("[!] 提醒: 模拟器/游戏未就绪, 将尝试自行启动 (可能需要 1~4 分钟)")
         dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)))
         if dialog.exec() != QtWidgets.QDialog.Accepted:
@@ -2438,7 +2472,7 @@ class App(QtWidgets.QMainWindow):
         try:
             if stop_event.is_set():
                 raise BotStopped()
-            dev = Device(index=0, log=self._log,
+            dev = Device(index=self._cfg.get("mumu_index"), log=self._log,
                          mumu_dir=self._cfg.get("mumu_dir") or None)
             dev.stop_event = stop_event
             if stop_event.is_set():
@@ -2470,7 +2504,7 @@ class App(QtWidgets.QMainWindow):
                    "fast_mode": bool(self._cfg.get("fast_mode", True)),
                    "max_refresh": max(1, count)}
             bot = BookmarkBot(dev, str(paths.points_file()), cfg=cfg, log=self._log,
-                              on_game_up=lambda: self.bridge.env_sig.emit((True, True)))
+                              on_game_up=lambda: self.bridge.env_sig.emit((True, True, None)))
             self.bot = bot
 
             if dry_run:
@@ -2512,6 +2546,13 @@ class App(QtWidgets.QMainWindow):
         except BotStopped:
             status = "stopped"
             self._log("[stop] 用户停止")
+        except MuMuError as error:
+            if stop_event.is_set():
+                status = "stopped"
+                self._log("[stop] 用户停止")
+            else:
+                reason = str(error)
+                self._log("[X] " + reason)
         except Exception as e:                      # worker 线程兜底, 防静默死亡
             reason = repr(e)
             self._log("[X] 运行异常: %s\n%s" % (reason, traceback.format_exc()))
@@ -2677,30 +2718,43 @@ class App(QtWidgets.QMainWindow):
 
     def _check_env(self):
         emu, game = False, False
+        issue = None
         try:
-            dev = Device(index=0, log=lambda *_: None, mumu_dir=self._cfg.get("mumu_dir") or None)
-            emu = dev.is_running() and dev.connect()
-            if emu:
-                focus = dev.foreground_package() or ""
-                game = GAME_PKG in focus
-        except Exception as e:
-            self._log("[env] 环境检测失败: %r" % e)
-        self.bridge.env_sig.emit((emu, game))
+            dev = Device(index=self._cfg.get("mumu_index"), log=lambda *_: None,
+                         mumu_dir=self._cfg.get("mumu_dir") or None)
+            if dev.is_running():
+                emu = dev.connect()
+                if emu:
+                    game = GAME_PKG in (dev.foreground_package() or "")
+                else:
+                    issue = ("ADB 连接失败", "MuMu 已启动，ADB 连接失败。请检查模拟器后重新检测。")
+        except MuMuError as error:
+            issue = (error.status, str(error))
+        except Exception as error:
+            issue = ("检测失败", "MuMu 环境检测失败（%s）。" % type(error).__name__)
+        self.bridge.env_sig.emit((emu, game, issue))
 
     def _apply_env(self, emu_game):
-        emu, game = emu_game
+        emu, game, issue = emu_game
         self._env_ok = emu and game
-        self.lbl_env_emu.set_status("模拟器" if emu else "模拟器离线", C_OK if emu else C_ERR)
-        self.lbl_env_game.set_status("游戏" if game else "游戏未在前台", C_OK if game else C_ERR)
-        self.lbl_c_env.set_status("游戏" if game else "未在前台", C_OK if game else C_ERR)
+        emu_label = "模拟器" if emu else "模拟器离线"
+        game_label = "游戏" if game else "游戏未在前台"
+        compact_label = "游戏" if game else "未在前台"
+        if issue:
+            emu_label, game_label, compact_label = issue[0], "游戏状态未知", issue[0]
+        self.lbl_env_emu.set_status(emu_label, C_OK if emu else C_ERR)
+        self.lbl_env_game.set_status(game_label, C_OK if game else C_ERR)
+        self.lbl_c_env.set_status(compact_label, C_OK if game else C_ERR)
         # 手动检测的灰字反馈: 结果落地后 1.2s 收起
         if self.lbl_refresh_hint.isVisible():
             self._hint_timer.start(1200)
         # 周期检测: 仅在状态变化时输出日志, 避免刷屏
-        if self._last_env != (emu, game):
-            self._last_env = (emu, game)
+        if self._last_env != emu_game:
+            self._last_env = emu_game
             self._append_log("─" * 48)
-            if emu and game:
+            if issue:
+                self._append_log("[!] " + issue[1])
+            elif emu and game:
                 self._append_log("环境就绪, 可以开始刷取")
             else:
                 miss = []
@@ -2804,7 +2858,8 @@ def selftest():
         def check_native_capture():
             device = None
             try:
-                device = Device(mumu_dir=load_config().get("mumu_dir") or None,
+                cfg = load_config()
+                device = Device(index=cfg.get("mumu_index"), mumu_dir=cfg.get("mumu_dir") or None,
                                 log=lambda line: None)
                 assert device.is_running() and device.connect(), "模拟器未就绪"
                 assert device.start_fast_capture(), "原生截图未启用"

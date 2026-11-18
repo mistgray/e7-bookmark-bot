@@ -53,7 +53,7 @@ class ConsoleTests(unittest.TestCase):
         opened.assert_not_called()
 
     def test_connection_failure_gives_actions_without_requiring_root(self):
-        device = SimpleNamespace(mgr='fake-MuMuManager', is_running=lambda: True,
+        device = SimpleNamespace(index=1, is_running=lambda: True,
                                  connect=Mock(return_value=False))
         logs = []
         with patch('bot.device.Device', return_value=device), contextlib.redirect_stdout(io.StringIO()):

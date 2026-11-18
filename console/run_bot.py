@@ -20,15 +20,24 @@ ROOT = Path(__file__).resolve().parent.parent   # 项目根 (bot 包 / point_202
 sys.path.insert(0, str(ROOT))
 
 from bot.device import Device
+from bot.mumu import MuMuError
 from bot.bot import BookmarkBot, BotStopped
 from bot import paths
 from bot.records import open_store
 
 
+def load_preferences():
+    try:
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--index", type=int, default=0, help="模拟器索引")
-    ap.add_argument("--mumu-dir", default=None)
+    ap.add_argument("--index", type=int, help="MuMu 实例编号，省略时使用已保存的设置或唯一实例")
+    ap.add_argument("--mumu-dir", help="MuMu 安装目录")
     ap.add_argument("--points", default=str(paths.points_file()))
     ap.add_argument("--max-refresh", type=int, default=200)
     ap.add_argument("--rest-every", type=int, default=None, help=argparse.SUPPRESS)
@@ -48,14 +57,11 @@ def main():
     ap.set_defaults(fast_mode=None, buy_friend=False)
     args = ap.parse_args()
 
-    # 未指定 --mumu-dir 时, 回退读取 GUI 引导保存的 config.json
-    mumu_dir = args.mumu_dir
-    try:
-        preferences = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
-    except Exception:
-        preferences = {}
-    if not mumu_dir:
-        mumu_dir = preferences.get("mumu_dir") or None
+    preferences = load_preferences()
+    mumu_dir = args.mumu_dir or preferences.get("mumu_dir") or None
+    index = args.index
+    if index is None and not args.mumu_dir:
+        index = preferences.get("mumu_index")
 
     store = open_store()
     session = store.start_run("dry_run" if args.dry_run else "real",
@@ -67,7 +73,7 @@ def main():
     try:
         if args.rest_every is not None:
             log("[!] 参数 --rest-every 已停用，已忽略本次设置。")
-        dev = Device(index=args.index, mumu_dir=mumu_dir, log=log)
+        dev = Device(index=index, mumu_dir=mumu_dir, log=log)
 
         if not dev.is_running():
             if args.launch:
@@ -131,6 +137,11 @@ def main():
         status = "stopped"
         log("[stop] 用户停止")
         return 130
+    except MuMuError as error:
+        reason = str(error)
+        log("[X] " + reason)
+        log("    可用 --mumu-dir 指定安装目录，用 --index 指定实例编号。")
+        return 2
     except Exception as error:
         reason = repr(error)
         log("[X] 运行异常: %s\n%s" % (reason, traceback.format_exc()))

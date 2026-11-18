@@ -66,12 +66,13 @@ def _precheck(log):
         return False, None
 
     from bot.device import Device
+    from console.run_bot import load_preferences
+    cfg = load_preferences()
     try:
-        dev = Device(index=0, log=log)
+        dev = Device(index=cfg.get("mumu_index"), mumu_dir=cfg.get("mumu_dir") or None, log=log)
     except RuntimeError as e:
         log("[X] %s" % e)
         return False, None
-    log("[ok] MuMuManager: %s" % dev.mgr)
 
     if not dev.is_running():
         ans = input("    模拟器未启动, 现在启动? (Y/n): ").strip().lower()
@@ -84,7 +85,7 @@ def _precheck(log):
             log("[!] 未启动, 退出。可先手动打开模拟器再运行。")
             return False, None
     else:
-        log("[ok] 实例 0 运行中")
+        log("[ok] 实例 %d 运行中" % dev.index)
 
     if not dev.connect():
         log("[X] ADB 连接失败，请检查 MuMu 路径和模拟器连接，重启模拟器后重试。")

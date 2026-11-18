@@ -82,6 +82,7 @@ class PreferenceTests(unittest.TestCase):
     def test_saved_settings_preserve_other_config_and_apply_next_launch(self):
         class SavedSettings:
             mumu_dir_result = "selected-path"
+            mumu_index_result = 1
             auto_compact_result = False
             start_compact_result = True
             show_luck_pct_result = True
@@ -100,6 +101,7 @@ class PreferenceTests(unittest.TestCase):
                  patch.object(gui, "save_config", lambda cfg: saved.append(dict(cfg))):
                 win._open_settings()
             self.assertEqual(saved[0]["custom_option"], 7)
+            self.assertEqual(saved[0]["mumu_index"], 1)
             self.assertTrue(saved[0]["start_compact"])
             self.assertFalse(saved[0]["auto_compact"])
             self.assertFalse(saved[0]["fast_mode"])
@@ -111,6 +113,7 @@ class PreferenceTests(unittest.TestCase):
     def test_saved_percentage_preference_updates_both_last_result_labels_immediately(self):
         class SavedSettings:
             mumu_dir_result = ''
+            mumu_index_result = None
             auto_compact_result = False
             start_compact_result = False
             show_luck_pct_result = True

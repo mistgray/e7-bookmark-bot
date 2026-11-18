@@ -24,20 +24,13 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from .mumu import MuMuError, find_mumu
 from .timing import measured
 
 ADB_SERVER_PORT = "5039"
 
 # windowed exe 里子进程会各弹一个临时控制台 (2026-09-15 用户反馈) → 统一压制
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-MUMU_GUESS = [
-    r"E:\Program Files\Netease\MuMu\nx_main",
-    r"C:\Program Files\Netease\MuMu\nx_main",
-    r"D:\Program Files\Netease\MuMu\nx_main",
-    r"C:\Program Files\Netease\MuMuPlayer-12.0\nx_main",
-    r"D:\Program Files\Netease\MuMuPlayer-12.0\nx_main",
-]
 
 GAME_PKG = "com.zlongame.cn.epicseven"
 
@@ -50,15 +43,20 @@ def rand_sleep(lo, hi):
 class Device:
     """MuMu 模拟器设备封装。"""
 
-    def __init__(self, index=0, mumu_dir=None, jitter=6, log=print):
-        self.index = index
+    def __init__(self, index=None, mumu_dir=None, jitter=6, log=print):
         self.jitter = jitter
         self.log = log
         self.stop_event = None           # threading.Event, 由 BookmarkBot 注入;
                                          # 等待循环据此可被打断 (2026-09-28 停止失效修复)
-        self.mgr, self.adb_path = self._find(mumu_dir)
+        self.mgr, self.adb_path = find_mumu(mumu_dir)
         if not self.mgr:
-            raise RuntimeError("未找到 MuMuManager.exe, 请用 --mumu-dir 指定 nx_main 目录")
+            message = ("所选目录没有找到 MuMu 管理程序，请重新选择安装目录。"
+                       if mumu_dir else "未找到 MuMu 安装目录，请手动选择安装目录。")
+            raise MuMuError(message, "未找到 MuMu")
+        if not self.adb_path:
+            raise MuMuError("MuMu 管理程序所在目录缺少 adb.exe，请核对安装目录。", "缺少 ADB")
+        self.index = self._select_index(index)
+        self.log("[device] 已选择 MuMu 实例 %d" % self.index)
         self.serial = None
         self._png_fallback_notified = False
         self._adb_env = dict(os.environ)
@@ -71,25 +69,45 @@ class Device:
 
     # -------------------------------------------------- 定位与实例管理
 
-    @staticmethod
-    def _find(mumu_dir):
-        cands = ([mumu_dir] if mumu_dir else []) + MUMU_GUESS
-        for d in cands:
-            if not d:
+    def _select_index(self, requested):
+        try:
+            output = self._run_mgr(["info", "-v", "all"], timeout=8)
+            listing, _ = json.JSONDecoder().raw_decode(output[output.index("{"):])
+        except (OSError, ValueError) as error:
+            raise MuMuError("无法读取 MuMu 实例列表，请确认模拟器可以正常打开。", "读取 MuMu 失败") from error
+        if listing.get("error_code") not in (None, 0, "0"):
+            raise MuMuError("MuMu 管理程序无法列出实例，错误码 %s。" % listing["error_code"], "读取 MuMu 失败")
+        indices = []
+        for key, item in listing.items():
+            if not key.isascii() or not key.isdecimal():
                 continue
-            mgr = Path(d) / "MuMuManager.exe"
-            if mgr.exists():
-                adb = Path(d) / "adb.exe"
-                return mgr, (adb if adb.exists() else None)
-        return None, None
+            if not isinstance(item, dict) or str(item.get("index", key)) != key:
+                raise MuMuError("MuMu 返回的实例列表格式异常。", "读取 MuMu 失败")
+            indices.append(int(key))
+        if not indices:
+            raise MuMuError("MuMu 没有可用实例，请打开 MuMu 多开管理确认。", "缺少 MuMu 实例")
+        if requested is None and len(indices) == 1:
+            return indices[0]
+        if type(requested) is int and requested in indices:
+            return requested
+        available = "、".join(map(str, sorted(indices)))
+        if requested is None:
+            message = "找到多个 MuMu 实例（%s），请选择要刷取的实例编号。" % available
+        else:
+            message = "所选 MuMu 实例不存在，可用编号：%s。请重新选择。" % available
+        raise MuMuError(message, "请选择 MuMu 实例")
 
     def _run_mgr(self, args, timeout=90):
         try:
             p = subprocess.run([str(self.mgr)] + args, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, timeout=timeout,
-                               creationflags=_NO_WINDOW)
+                               cwd=str(self.mgr.parent), creationflags=_NO_WINDOW)
+            if p.returncode:
+                self.log("[device] MuMu 管理命令失败（退出代码 %d）" % p.returncode)
+                return ""
             return p.stdout.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
+            self.log("[device] MuMu 管理命令等待超时")
             return ""
 
     def instance_info(self):
@@ -108,7 +126,7 @@ class Device:
     def launch(self, timeout=240):
         if self.stop_event is not None and self.stop_event.is_set():
             return False
-        self.log("[device] 启动模拟器 ...")
+        self.log("[device] 启动 MuMu 实例 %d ..." % self.index)
         self._run_mgr(["control", "-v", str(self.index), "launch"], timeout=timeout)
         for _ in range(timeout // 6):
             if self._stop_sleep(6):
