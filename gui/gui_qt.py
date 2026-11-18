@@ -50,7 +50,7 @@ _selftest_log("Qt imports ready")
 from pathlib import Path
 
 from bot import paths
-from bot.bot import BookmarkBot, BotStopped
+from bot.bot import BookmarkBot, BotStopped, SKYSTONE_SHORTAGE_MESSAGE
 from bot.device import Device, GAME_PKG
 from bot.mumu import MuMuError, find_mumu
 from bot.luck import luck, luck_single, fmt_pct
@@ -770,6 +770,10 @@ class SettlementPanel(QtWidgets.QWidget):
             warning.setWordWrap(True)
             warning.setStyleSheet("font-size:13px; color:#B7791F;")
             lay.addWidget(warning)
+        if s.get("stop_cause") == "insufficient_skystones":
+            notice = QtWidgets.QLabel(SKYSTONE_SHORTAGE_MESSAGE)
+            notice.setStyleSheet("font-size:13px; color:#B7791F;")
+            lay.addWidget(notice)
         # 两列产出使用相同对齐，抽数优先，概率和单项运势紧随各自道具。
         outputs = QtWidgets.QHBoxLayout()
         outputs.setSpacing(24)
@@ -2674,7 +2678,8 @@ class App(QtWidgets.QMainWindow):
         self._set_running(False)
         if stats_dict:
             self._update_stats(stats_dict)
-        if self._stopped_by_user:
+        stopped = self._stopped_by_user or bool(stats_dict and stats_dict.get("end_status") == "stopped")
+        if stopped:
             self._set_run_chip("助手已停止", C_WARN)
         elif stats_dict and stats_dict.get("end_status") == "failed":
             self._set_run_chip("助手异常结束", C_ERR)
@@ -2691,7 +2696,7 @@ class App(QtWidgets.QMainWindow):
             history_page.reload()
         if stats_dict:
             QtWidgets.QApplication.alert(self)   # 任务栏闪烁 (系统默认橙色), 提醒完成
-            SettlementDialog(self, stats_dict, stopped=self._stopped_by_user)
+            SettlementDialog(self, stats_dict, stopped=stopped)
             self._append_log("─" * 48)
             self._append_log("运行结束: 刷 %d 次, 书签 %d 抽, 奖牌 %d 抽" %
                              (stats_dict.get("refreshes", 0),

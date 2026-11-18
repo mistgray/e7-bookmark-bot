@@ -89,10 +89,12 @@ def record_evaluation(record):
 
 
 def record_stats(record):
+    stats = _stored_stats(record)
     return {"refreshes": record["refreshes"],
             "found": {"mul_誓约书签": record["bookmarks"], "mul_神秘奖牌": record["medals"],
                       FRIEND_TARGET: friendship_points(record) // FRIEND_AMOUNT},
-            "buy_friend": bool(_stored_stats(record).get("buy_friend", False)),
+            "buy_friend": bool(stats.get("buy_friend", False)),
+            "stop_cause": stats.get("stop_cause", ""),
             "spent_gold": record["gold"], "spent_diamond": record["diamonds"],
             "minutes": record["minutes"], "end_status": record["status"]}
 

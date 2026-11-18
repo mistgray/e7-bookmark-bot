@@ -51,6 +51,13 @@ class BotStopped(BaseException):
     (与 KeyboardInterrupt 同机制), 保证能穿透到 run() 顶层正常结算。"""
 
 
+class SkystoneShortage(BotStopped):
+    """游戏显示购买天空石弹窗，结束刷取而不进入页面恢复。"""
+
+
+SKYSTONE_SHORTAGE_MESSAGE = "天空石不足，已停止刷取。"
+
+
 class ScanIncomplete(Exception):
     """当前列表扫描未完成，须恢复位置后重扫。"""
 
@@ -100,6 +107,7 @@ class Stats:
         self.buy_friend = False
         self.spent_gold = 0
         self.spent_diamond = 0
+        self.stop_cause = ""
         self.ref_count = 0          # 友情点数参照验证次数 (购买→取消)
         self.ref_rows = []          # 每次出现的排位记录
         self.t0 = time.time()
@@ -110,6 +118,7 @@ class Stats:
                 "buy_friend": self.buy_friend,
                 "spent_gold": self.spent_gold,
                 "spent_diamond": self.spent_diamond,
+                "stop_cause": self.stop_cause,
                 "ref_count": self.ref_count,
                 "ref_rows": self.ref_rows,
                 "minutes": round((time.time() - self.t0) / 60, 1)}
@@ -166,6 +175,7 @@ class BookmarkBot:
         self._fast = None
         self._pending_refresh = None
         self._pending_purchase = None
+        self._watch_skystone_prompt = False
         self._fast_resume_pending = False
         self._fast_blocked = False
         self._fast_failures = 0
@@ -400,6 +410,14 @@ class BookmarkBot:
         if self._stop.wait(seconds):
             raise BotStopped()
 
+    def _on_skystone_purchase_prompt(self):
+        """半透明弹窗以标题和正文两处灰度文字匹配，排除普通刷新确认窗。"""
+        return (self.v.img is not None and self.v.img.size == (1280, 720)
+                and self.v.find_template("skystone_purchase_title",
+                                         region=(546, 118, 734, 185), thresh=.90) is not None
+                and self.v.find_template("skystone_purchase_prompt",
+                                         region=(554, 204, 726, 281), thresh=.88) is not None)
+
     # ================================================================ 工具
 
     @measured("operations", "capture")
@@ -424,6 +442,9 @@ class BookmarkBot:
         self._frame_source = ("native" if getattr(self.dev, "fast_capture_active", False) else "adb",
                               getattr(self.dev, "capture_generation", 0))
         self._frame_at = now()
+        # 在刷新确认、记账或恢复操作读取新帧前识别此弹窗。
+        if self._watch_skystone_prompt and self._on_skystone_purchase_prompt():
+            raise SkystoneShortage()
         x1r, y1r, x2r, y2r = self.p["region"]["商店_找色搜索区"]
         self._last_region = np.asarray(
             img.crop((x1r, y1r, x2r, y2r)).convert("L"), dtype=np.int16)
@@ -1742,6 +1763,7 @@ class BookmarkBot:
                      (FRIEND_AMOUNT, format(FRIEND_PRICE, ",")))
         self.log("=" * 60)
 
+        self._watch_skystone_prompt = not self.cfg.get("dry_run")
         try:
             with timing_stage("startup", flatten=True):
                 self._check_stop()
@@ -1894,6 +1916,14 @@ class BookmarkBot:
             self.end_reason = str(error)
             self.log("[X] " + self.end_reason)
             self.save_anomaly("purchase_unconfirmed")
+        except SkystoneShortage:
+            self.end_status = "stopped"
+            self.stats.stop_cause = "insufficient_skystones"
+            for tracker in (self._fast, self._pending_refresh):
+                if tracker is not None:
+                    tracker.pending = None
+            self._pending_refresh = None
+            self.log("[stop] " + SKYSTONE_SHORTAGE_MESSAGE)
         except KeyboardInterrupt:
             self.end_status = "stopped"
             self.log("[stop] 用户中断 (Ctrl+C)")
@@ -1901,6 +1931,7 @@ class BookmarkBot:
             self.end_status = "stopped"
             self.log("[stop] 用户停止")
         finally:
+            self._watch_skystone_prompt = False
             try:
                 self.timings.end_round(self.stats)
                 self._observe_purchase()
