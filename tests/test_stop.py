@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,10 +15,42 @@ from PySide6 import QtWidgets
 
 from bot.bot import BookmarkBot, BotStopped
 from bot.device import Device
+from bot.mumu import MuMuError
 from gui import gui_qt
 
 
 class StopTests(unittest.TestCase):
+    def test_device_selection_failure_never_creates_run_record(self):
+        done, logs = [], []
+        app = self._fake_app(done, logs)
+        app._store = Mock()
+        with patch.object(gui_qt, "Device", side_effect=MuMuError(
+                "请在助手的设置中选择刷取设备。", "请选择 MuMu 设备")):
+            gui_qt.App._worker(app, 20, False, threading.Event())
+        app._store.start_run.assert_not_called()
+        self.assertTrue(any("在助手的设置中选择" in line for line in logs))
+        self.assertEqual(done, [None])
+
+    def test_auto_compact_waits_for_ready_and_restores_at_the_right_time(self):
+        self.qtapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        for status in ("completed", "failed"):
+            with self.subTest(status=status):
+                win = gui_qt.App(selftest=True)
+                try:
+                    win._running_real = True
+                    win._set_running(True)
+                    win._stop_event = threading.Event()
+                    self.assertFalse(win._compact)
+                    win._on_shop_ready(win._stop_event)
+                    self.assertTrue(win._compact)
+                    states = []
+                    with patch.object(gui_qt, "SettlementDialog", side_effect=lambda *a, **k: states.append(win._compact)):
+                        win._on_done(dict(refreshes=1, end_status=status))
+                    self.assertEqual(states, [status == "completed"])
+                    self.assertFalse(win._compact)
+                finally:
+                    win.close()
+
     def test_stop_before_bot_is_created(self):
         event = threading.Event()
         status = []

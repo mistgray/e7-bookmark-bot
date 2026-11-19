@@ -105,6 +105,12 @@ class ChoiceButton(QtWidgets.QPushButton):
     def currentData(self):
         return self._items[self._index][1] if self._index >= 0 else None
 
+    def clear(self):
+        self._menu.clear()
+        self._items.clear()
+        self._index = -1
+        self.setText("")
+
     def setCurrentIndex(self, index):
         if index == self._index or not 0 <= index < len(self._items):
             return

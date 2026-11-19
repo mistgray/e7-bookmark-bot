@@ -63,17 +63,19 @@ def main():
     if index is None and not args.mumu_dir:
         index = preferences.get("mumu_index")
 
-    store = open_store()
-    session = store.start_run("dry_run" if args.dry_run else "real",
-                              args.max_refresh, "console", print)
-    log = session.log
+    store = session = None
+    log = print
     bot = None
     dev = None
     status, reason = "failed", ""
     try:
+        dev = Device(index=index, mumu_dir=mumu_dir, log=log)
+        store = open_store()
+        session = store.start_run("dry_run" if args.dry_run else "real",
+                                  args.max_refresh, "console", print)
+        log = dev.log = session.log
         if args.rest_every is not None:
             log("[!] 参数 --rest-every 已停用，已忽略本次设置。")
-        dev = Device(index=index, mumu_dir=mumu_dir, log=log)
 
         if not dev.is_running():
             if args.launch:
@@ -157,9 +159,11 @@ def main():
                 finalize = getattr(bot, 'finish_diagnostics', None)
                 if callable(finalize):
                     finalize(status, reason)
-                session.finish(bot.stats.as_dict() if bot is not None else None, status, reason)
+                if session is not None:
+                    session.finish(bot.stats.as_dict() if bot is not None else None, status, reason)
             finally:
-                store.close()
+                if store is not None:
+                    store.close()
 
 
 if __name__ == "__main__":

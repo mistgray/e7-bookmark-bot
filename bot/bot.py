@@ -129,6 +129,7 @@ class BookmarkBot:
         self.dev = device
         self.log = log
         self.on_game_up = on_game_up or (lambda: None)   # 游戏确认到前台时回调 (GUI 点亮状态)
+        self.on_run_ready = None
         self._game_up_notified = False
         self.p = load_points(points_path)
         # tol=16: 与 39 帧交叉验证矩阵一致 (tol=14 会漏检真实书签)
@@ -1861,6 +1862,9 @@ class BookmarkBot:
                 if self.stats.refreshes >= self.cfg["max_refresh"]:
                     self.end_status = "completed"
                     break
+                if self.on_run_ready is not None:
+                    self.on_run_ready()
+                    self.on_run_ready = None
 
                 # --- 界面自检: 不在商店(含滑动时离开) → 恢复后回循环头重新扫描 ---
                 # 复用扫描的最后一帧 (中间仅隔内存运算, 画面不可能变化), 不再重复截图

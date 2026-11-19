@@ -68,7 +68,7 @@ class MuMuDirectoryTests(unittest.TestCase):
 class MuMuInstanceTests(unittest.TestCase):
     def setUp(self):
         directory = Path("MuMu") / "nx_main"
-        paths = patch("bot.device.find_mumu", return_value=(directory / "MuMuManager.exe",
+        paths = patch("bot.mumu.find_mumu", return_value=(directory / "MuMuManager.exe",
                                                             directory / "adb.exe"))
         paths.start()
         self.addCleanup(paths.stop)
@@ -106,5 +106,5 @@ class MuMuInstanceTests(unittest.TestCase):
     def test_failed_manager_output_does_not_select_an_instance(self):
         output = b'{"1": {"index": "1"}}'
         with patch("bot.device.subprocess.run", return_value=subprocess.CompletedProcess([], 1, output)):
-            with self.assertRaisesRegex(MuMuError, "无法读取 MuMu 实例列表"):
+            with self.assertRaisesRegex(MuMuError, "无法读取 MuMu 设备列表"):
                 Device(log=lambda _: None)

@@ -96,9 +96,15 @@ class PreferenceTests(unittest.TestCase):
                 wizard.ent_mumu.setText(pasted)
                 wizard.ent_mumu.editingFinished.emit()
                 self.assertEqual(wizard.ent_mumu.text(), directory)
+                self.assertFalse(wizard.btn_next.isEnabled())
+                picker = wizard.device_picker
+                picker._apply_devices(picker._revision, [(0, "MuMu安卓设备"), (1, "MuMu安卓设备-1")], "")
+                self.assertFalse(wizard.btn_next.isEnabled())
+                picker.choice.setCurrentIndex(2)
                 self.assertTrue(wizard.btn_next.isEnabled())
                 wizard._go_next()
                 self.assertEqual(wizard.mumu_dir_result, str(install))
+                self.assertEqual(wizard.mumu_index_result, 1)
 
                 settings.ent_mumu.setText(pasted)
                 settings._save()
@@ -107,6 +113,20 @@ class PreferenceTests(unittest.TestCase):
             finally:
                 wizard.close()
                 settings.close()
+
+    def test_only_device_is_selected_and_saves_automatic_selection(self):
+        dialog = gui.SettingsDialog(None, {})
+        try:
+            picker = dialog.device_picker
+            picker._apply_devices(picker._revision, [(1, "MuMu安卓设备-1")], "")
+            self.assertTrue(picker.ready)
+            self.assertEqual(picker.choice.currentData(), 1)
+            self.assertFalse(picker.choice.isEnabled())
+            self.assertIn("已自动选择", picker.status.text())
+            self.assertIsNone(picker.saved_index)
+            self.assertTrue(dialog.var_auto_compact.isChecked())
+        finally:
+            dialog.close()
 
     def test_log_path_opens_the_displayed_directory(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -188,6 +208,7 @@ class PreferenceTests(unittest.TestCase):
     def test_finishing_onboarding_preserves_preferences_and_applies_start_mode(self):
         class FinishedGuide:
             mumu_dir_result = "guide-path"
+            mumu_index_result = 1
 
             def __init__(self, *args):
                 pass
@@ -211,6 +232,7 @@ class PreferenceTests(unittest.TestCase):
             self.assertTrue(saved[0]["auto_compact"])
             self.assertEqual(saved[0]["custom_option"], 7)
             self.assertEqual(saved[0]["mumu_dir"], "guide-path")
+            self.assertEqual(saved[0]["mumu_index"], 1)
             self.assertTrue(win._compact)
         finally:
             self._close(win)

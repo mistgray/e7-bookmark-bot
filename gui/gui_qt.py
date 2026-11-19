@@ -52,7 +52,7 @@ from pathlib import Path
 from bot import paths
 from bot.bot import BookmarkBot, BotStopped, SKYSTONE_SHORTAGE_MESSAGE
 from bot.device import Device, GAME_PKG
-from bot.mumu import MuMuError, find_mumu, normalize_mumu_path
+from bot.mumu import MuMuError, find_mumu, list_instances, normalize_mumu_path
 from bot.luck import luck, luck_single, fmt_pct
 from bot.records import APP_VERSION, open_store
 from bot.history import record_evaluation, record_stats, record_status
@@ -538,6 +538,7 @@ class Bridge(QtCore.QObject):
     log_sig = QtCore.Signal(str)
     done_sig = QtCore.Signal(object)
     env_sig = QtCore.Signal(object)
+    shop_ready_sig = QtCore.Signal(object)
 
 
 class ConfirmDialog(QtWidgets.QDialog):
@@ -887,7 +888,7 @@ class SettlementDialog(QtWidgets.QDialog):
         self.exec()
 
 
-from gui.history_ui import HistoryPage as BaseHistoryPage, ResultMetric, item_icon
+from gui.history_ui import ChoiceButton, HistoryPage as BaseHistoryPage, ResultMetric, item_icon
 
 
 class HistoryPage(BaseHistoryPage):
@@ -908,6 +909,129 @@ def load_config():
 
 def save_config(cfg):
     CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+class MuMuDevicePicker(QtWidgets.QWidget):
+    """以 MuMu 返回的编号和名称填充刷取设备下拉框。"""
+    changed = QtCore.Signal()
+    detected = QtCore.Signal(int, object, str)
+
+    def __init__(self):
+        super().__init__()
+        self._directory = None
+        self._preferred = None
+        self._revision = 0
+        self._needs_load = False
+        self.devices = []
+        self.choice = ChoiceButton()
+        self.choice.setFixedWidth(214)
+        self.choice.setAccessibleName("刷取设备")
+        self.choice.setEnabled(False)
+        self.choice.setText("请先确认路径")
+        self.choice.currentIndexChanged.connect(lambda _: self.changed.emit())
+        self.status = QtWidgets.QLabel()
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("font-size:11px; color:#697487;")
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(5)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("刷取设备"))
+        row.addWidget(self.choice)
+        reload_button = FeedbackButton("重新检测")
+        reload_button.setObjectName("ghost")
+        reload_button.clicked.connect(self._reload)
+        row.addWidget(reload_button)
+        row.addStretch(1)
+        layout.addLayout(row)
+        layout.addWidget(self.status)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._load)
+        self.detected.connect(self._apply_devices)
+
+    @property
+    def ready(self):
+        return self.choice.currentData() is not None
+
+    @property
+    def saved_index(self):
+        if not self.devices:
+            return self._preferred
+        return self.choice.currentData() if len(self.devices) > 1 else None
+
+    def set_directory(self, directory, preferred=None):
+        if directory != self._directory:
+            self._directory = directory
+            self._reset(preferred)
+
+    def _reload(self):
+        if self._directory is not None:
+            selected = self.choice.currentData() if self.devices else self._preferred
+            self._reset(selected)
+
+    def _reset(self, preferred):
+        self._revision += 1
+        self._preferred = preferred
+        self._needs_load = self._directory is not None
+        self._timer.stop()
+        self.devices = []
+        self.choice.clear()
+        self.choice.setEnabled(False)
+        self.choice.setText("正在检测设备…" if self._needs_load else "请先确认路径")
+        self.status.clear()
+        self.changed.emit()
+        if self._needs_load and self.isVisible():
+            self._timer.start(220)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._needs_load:
+            self._timer.start(220)
+
+    def _load(self):
+        self._needs_load = False
+        revision, directory = self._revision, self._directory
+        owner = weakref.ref(self)
+
+        def read():
+            try:
+                devices, error = list_instances(directory or None), ""
+            except MuMuError as failure:
+                devices, error = [], str(failure)
+            picker = owner()
+            if picker is not None:
+                try:
+                    picker.detected.emit(revision, devices, error)
+                except RuntimeError:
+                    pass  # 对话框已关闭并销毁
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def _apply_devices(self, revision, devices, error):
+        if revision != self._revision:
+            return
+        self.devices = devices
+        with QtCore.QSignalBlocker(self.choice):
+            self.choice.clear()
+            if len(devices) > 1:
+                self.choice.addItem("选择刷取设备", None)
+            for position, (index, name) in enumerate(devices):
+                label = ("#%d · %s" % (index, name)) if name else "#%d" % index
+                display = self.choice.fontMetrics().elidedText(label, QtCore.Qt.ElideRight, 168)
+                self.choice.addItem(display, index)
+                if len(devices) > 1 and index == self._preferred:
+                    self.choice.setCurrentIndex(position + 1)
+            if not devices:
+                self.choice.setText("未检测到设备")
+        self.choice.setEnabled(len(devices) > 1)
+        message = error
+        if len(devices) == 1:
+            message = "只有一个设备，已自动选择。"
+        elif len(devices) > 1:
+            message = "选中第七史诗所在的设备。"
+        self.status.setText(message)
+        self.changed.emit()
 
 
 ONBOARD_STEPS = [
@@ -951,11 +1075,15 @@ class OnboardingImage(QtWidgets.QLabel):
 class OnboardingDialog(QtWidgets.QDialog):
     """首次启动引导向导: 欢迎 → 路径配置 → 前置设置 ×5 → 结束。"""
 
-    def __init__(self, parent, mumu_dir=""):
+    def __init__(self, parent, mumu_dir="", mumu_index=None):
         super().__init__(parent)
         self.setWindowTitle("首次启动引导")
         self.setFixedSize(860, 640)
         self.mumu_dir_result = mumu_dir
+        self.mumu_index_result = mumu_index
+        manager, adb = find_mumu(mumu_dir) if mumu_dir else (None, None)
+        self._saved_mumu_dir = str(manager.parent) if adb else None
+        self._saved_mumu_index = mumu_index
         self._path_skipped = False          # 路径页跳过标记 (跳过后允许下一步)
         self._path_search_failed = False
         shell = QtWidgets.QHBoxLayout(self)
@@ -1150,6 +1278,15 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.lbl_find.setWordWrap(True)
         self.lbl_find.setMinimumHeight(46)
         v.addWidget(self.lbl_find)
+        self.device_picker = MuMuDevicePicker()
+        self.device_picker.changed.connect(self._sync)
+        v.addWidget(self.device_picker)
+        devices_hint = QtWidgets.QLabel(
+            "MuMu 刚打开时的「设备」页就是多开管理。请对照卡片左上角的编号，选择装有《第七史诗》的设备。"
+            "默认名称没有数字后缀的设备是 #0。")
+        devices_hint.setWordWrap(True)
+        devices_hint.setStyleSheet("font-size:12px; color:#697487;")
+        v.addWidget(devices_hint)
         self.path_help = QtWidgets.QLabel(
             "如何手动找到 MuMu？\n"
             "1. 在 Windows 开始菜单搜索 MuMu，右键选择「打开文件位置」。"
@@ -1259,9 +1396,10 @@ class OnboardingDialog(QtWidgets.QDialog):
     def _go_next(self):
         if self.stack.currentIndex() == 1:
             directory = "" if self._path_skipped else self._selected_mumu_dir()
-            if not (directory or self._path_skipped):
+            if not (self._path_skipped or directory and self.device_picker.ready):
                 return
             self.mumu_dir_result = directory
+            self.mumu_index_result = self.device_picker.saved_index if directory else None
         if self.stack.currentIndex() < self.total - 1:
             self.stack.setCurrentIndex(self.stack.currentIndex() + 1)
             self._sync()
@@ -1284,7 +1422,10 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.btn_skip.setVisible(i == 1)     # 跳过仅在路径页出现
         if i == 1:
             directory = self._selected_mumu_dir()
-            self.btn_next.setEnabled(bool(directory) or self._path_skipped)
+            picker_directory = directory if directory and not self._path_skipped else None
+            preferred = self._saved_mumu_index if picker_directory == self._saved_mumu_dir else None
+            self.device_picker.set_directory(picker_directory, preferred)
+            self.btn_next.setEnabled(self._path_skipped or self.device_picker.ready)
             if self._path_skipped:
                 message, color, background = "已跳过，助手会在运行时自动搜索。", "#7C8494", "#F4F8FC"
             elif directory:
@@ -1313,8 +1454,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setFixedSize(560, 585)
         self.mumu_dir_result = cfg.get("mumu_dir", "")
         self.mumu_index_result = cfg.get("mumu_index")
-        self._checked_dir = None
-        self.auto_compact_result = bool(cfg.get("auto_compact"))
+        self._checking_initial_path = True
+        self.auto_compact_result = bool(cfg.get("auto_compact", True))
         self.start_compact_result = bool(cfg.get("start_compact"))
         self.show_luck_pct_result = bool(cfg.get("show_luck_pct", False))
         shell = QtWidgets.QVBoxLayout(self)
@@ -1362,24 +1503,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.ent_mumu.editingFinished.connect(
             lambda: self.ent_mumu.setText(normalize_mumu_path(self.ent_mumu.text())))
 
-        instance_row = QtWidgets.QHBoxLayout()
-        instance_label = QtWidgets.QLabel("多开编号（可选）")
-        instance_row.addWidget(instance_label)
-        initial = self.mumu_index_result
-        self.ent_instance = QtWidgets.QLineEdit(str(initial) if type(initial) is int else "")
-        validator = QtGui.QIntValidator(0, 2147483647, self.ent_instance)
-        locale = QtCore.QLocale.c()
-        locale.setNumberOptions(QtCore.QLocale.RejectGroupSeparator)
-        validator.setLocale(locale)
-        self.ent_instance.setValidator(validator)
-        self.ent_instance.setPlaceholderText("仅多开时填写，单开留空")
-        instance_tip = "在 MuMu 多开管理中查看要控制的模拟器编号。只有一个模拟器时，助手会自动选中。"
-        instance_label.setToolTip(instance_tip)
-        self.ent_instance.setToolTip(instance_tip)
-        self.ent_instance.setFixedHeight(34)
-        instance_row.addWidget(self.ent_instance, 1)
-        lay.addLayout(instance_row)
+        self.device_picker = MuMuDevicePicker()
+        self.device_picker.setToolTip("在 MuMu 的「设备」页查看第七史诗所在设备的编号。")
+        lay.addWidget(self.device_picker)
         self._check()
+        self._checking_initial_path = False
 
         lay.addSpacing(6)
         s2 = QtWidgets.QLabel("运行与显示")
@@ -1480,10 +1608,9 @@ class SettingsDialog(QtWidgets.QDialog):
     def _check(self):
         directory = normalize_mumu_path(self.ent_mumu.text())
         manager, adb = find_mumu(directory) if directory else (None, None)
-        selected = str(manager.parent) if adb else directory
-        if self._checked_dir is not None and self._checked_dir != selected:
-            self.ent_instance.clear()
-        self._checked_dir = selected
+        selected = str(manager.parent) if adb else None if directory else ""
+        preferred = self.mumu_index_result if self._checking_initial_path else None
+        self.device_picker.set_directory(selected, preferred)
         if not directory:
             self.lbl_state.setText("留空时自动搜索")
             self.lbl_state.setStyleSheet("font-size:11px; color:#9AA0AC;")
@@ -1520,18 +1647,12 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _save(self):
         directory = normalize_mumu_path(self.ent_mumu.text())
-        index = self.ent_instance.text().strip()
-        if index and not self.ent_instance.hasAcceptableInput():
-            QtWidgets.QMessageBox.warning(self, "多开编号", "请输入有效的 MuMu 多开编号。")
-            return
-        manager, adb = find_mumu(directory or None) if directory or index else (None, None)
+        index = self.device_picker.saved_index
+        manager, adb = find_mumu(directory or None) if directory or index is not None else (None, None)
         if adb:
             directory = str(manager.parent)
-        elif index:
-            QtWidgets.QMessageBox.warning(self, "MuMu 路径", "请先选择可用的 MuMu 安装目录。")
-            return
         self.mumu_dir_result = directory
-        self.mumu_index_result = int(index) if index else None
+        self.mumu_index_result = index
         self.auto_compact_result = self.var_auto_compact.isChecked()
         self.start_compact_result = self.var_start_compact.isChecked()
         self.show_luck_pct_result = self.var_luck_pct.isChecked()
@@ -1569,6 +1690,7 @@ class App(QtWidgets.QMainWindow):
         self.bridge.log_sig.connect(self._receive_log)
         self.bridge.done_sig.connect(self._on_done)
         self.bridge.env_sig.connect(self._apply_env)
+        self.bridge.shop_ready_sig.connect(self._on_shop_ready)
         self.bot = None
         self.worker = None
         self._stop_event = None
@@ -1577,6 +1699,7 @@ class App(QtWidgets.QMainWindow):
         self._last_env = None
         self._compact = False
         self._is_running = False
+        self._running_real = False
         self._compact_pin = False         # 简洁模式钉住状态
         self._geom_normal = None           # 完整模式的窗口位置 (简洁模式互不影响)
         self._progress_target = 0
@@ -2138,6 +2261,7 @@ class App(QtWidgets.QMainWindow):
         dlg = SettingsDialog(self, self._cfg)
         if dlg.exec():
             self._cfg.update(mumu_dir=dlg.mumu_dir_result, mumu_index=dlg.mumu_index_result)
+            self._last_env = None
             self._cfg["auto_compact"] = dlg.auto_compact_result
             self._cfg["start_compact"] = dlg.start_compact_result
             self._cfg["show_luck_pct"] = dlg.show_luck_pct_result
@@ -2153,15 +2277,11 @@ class App(QtWidgets.QMainWindow):
             self._toggle_compact()
 
     def _show_onboarding(self):
-        dlg = OnboardingDialog(self, self._cfg.get("mumu_dir", ""))
+        dlg = OnboardingDialog(self, self._cfg.get("mumu_dir", ""), self._cfg.get("mumu_index"))
         dlg.exec()
         if dlg.result():
-            previous_directory = self._cfg.get("mumu_dir") or ""
-            if self._cfg.get("mumu_index") is not None and previous_directory != dlg.mumu_dir_result:
-                manager, adb = find_mumu(previous_directory) if previous_directory else (None, None)
-                if not adb or str(manager.parent) != dlg.mumu_dir_result:
-                    self._cfg.pop("mumu_index", None)
-            self._cfg.update({"onboarded": True, "mumu_dir": dlg.mumu_dir_result})
+            self._cfg.update(onboarded=True, mumu_dir=dlg.mumu_dir_result,
+                             mumu_index=dlg.mumu_index_result)
             save_config(self._cfg)
             self._append_log("[ok] 引导完成, 配置已保存。可随时展开「调试选项」重新阅读。")
             self._apply_startup_mode()
@@ -2461,7 +2581,12 @@ class App(QtWidgets.QMainWindow):
         self._start_run(int(raw))
 
     def _start_run(self, count):
-        if not self._env_ok and not (self._last_env and self._last_env[2]):
+        issue = self._last_env[2] if self._last_env else None
+        if issue and issue[0] in ("请选择 MuMu 设备", "未找到 MuMu", "缺少 ADB", "缺少 MuMu 设备"):
+            self._append_log("[!] " + issue[1])
+            self._check_env_bg()
+            return
+        if not self._env_ok and not issue:
             self._append_log("[!] 提醒: 模拟器/游戏未就绪, 将尝试自行启动 (可能需要 1~4 分钟)")
         dialog = ConfirmDialog(self, count, fast_mode=bool(self._cfg.get("fast_mode", True)))
         if dialog.exec() != QtWidgets.QDialog.Accepted:
@@ -2498,13 +2623,9 @@ class App(QtWidgets.QMainWindow):
         self._spawn(0, dry_run=True)
 
     def _spawn(self, count, dry_run, buy_friend=False):
-        if self._store is not None:
-            try:
-                self._active_session = self._store.start_run(
-                    "dry_run" if dry_run else "real", count, "gui", self.bridge.log_sig.emit)
-            except Exception as error:
-                self._append_log("[!] 无法创建本局记录: %s" % error)
-                return
+        if self._is_running:
+            return
+        self._running_real = not dry_run
         self._set_running(True)
         self._progress_target = max(1, count)
         self._last_found = (0, 0)
@@ -2512,13 +2633,21 @@ class App(QtWidgets.QMainWindow):
         self.progress_c.set_progress(0, self._progress_target, animate=False)
         self._stopped_by_user = False
         self._stop_event = threading.Event()
-        self._set_run_chip("助手运行中", C_OK)
+        self._set_run_chip("正在检查 MuMu", C_DIM)
         t = threading.Thread(target=self._worker,
                              args=(count, dry_run, self._stop_event, buy_friend), daemon=True)
         t.start()
         self.worker = t
-        # 设置: 开始刷取后自动切换到简洁模式 (真实刷取才切, dry-run 不切)
-        if not dry_run and not self._compact and self._cfg.get("auto_compact"):
+
+    def _on_shop_ready(self, stop_event):
+        if not self._is_running or self._stop_event is not stop_event or stop_event.is_set():
+            return
+        self._set_run_chip("助手运行中", C_OK)
+        if not self._compact and self._cfg.get("auto_compact", True):
+            self._toggle_compact()
+
+    def _restore_full_mode(self):
+        if self._compact and not self._closing:
             self._toggle_compact()
 
     def _stop(self):
@@ -2545,6 +2674,12 @@ class App(QtWidgets.QMainWindow):
             dev.stop_event = stop_event
             if stop_event.is_set():
                 raise BotStopped()
+            # 枚举并校验路径与所选设备后才创建记录。
+            store = getattr(self, "_store", None)
+            if session is None and store is not None:
+                session = store.start_run("dry_run" if dry_run else "real", count,
+                                          "gui", self.bridge.log_sig.emit)
+                self._active_session = session
             if not dev.is_running():
                 if stop_event.is_set():
                     raise BotStopped()
@@ -2608,6 +2743,7 @@ class App(QtWidgets.QMainWindow):
                 status = "completed"
                 return
 
+            bot.on_run_ready = lambda: self.bridge.shop_ready_sig.emit(stop_event)
             bot.run()
             status = getattr(bot, "end_status", "completed")
             reason = getattr(bot, "end_reason", "")
@@ -2739,6 +2875,8 @@ class App(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ 结束/环境
 
     def _on_done(self, stats_dict):
+        was_real = self._running_real
+        self._running_real = False
         self._set_running(False)
         if stats_dict:
             self._update_stats(stats_dict)
@@ -2755,12 +2893,16 @@ class App(QtWidgets.QMainWindow):
             self._active_session = None
             self.close()
             return
+        if was_real and (not stats_dict or stats_dict.get("end_status") == "failed"
+                         or stats_dict.get("end_reason") or stats_dict.get("stop_cause")):
+            self._restore_full_mode()
         history_page = getattr(self, "_history_page", None)
         if history_page is not None and self.stack.currentWidget() is history_page:
             history_page.reload()
         if stats_dict:
             QtWidgets.QApplication.alert(self)   # 任务栏闪烁 (系统默认橙色), 提醒完成
             SettlementDialog(self, stats_dict, stopped=stopped)
+            self._restore_full_mode()
             self._append_log("─" * 48)
             self._append_log("运行结束: 刷 %d 次, 书签 %d 抽, 奖牌 %d 抽" %
                              (stats_dict.get("refreshes", 0),
@@ -2788,9 +2930,9 @@ class App(QtWidgets.QMainWindow):
     def _check_env(self):
         emu, game = False, False
         issue = None
+        index, directory = self._cfg.get("mumu_index"), self._cfg.get("mumu_dir") or None
         try:
-            dev = Device(index=self._cfg.get("mumu_index"), log=lambda *_: None,
-                         mumu_dir=self._cfg.get("mumu_dir") or None)
+            dev = Device(index=index, log=lambda *_: None, mumu_dir=directory)
             if dev.is_running():
                 emu = dev.connect()
                 if emu:
@@ -2801,7 +2943,8 @@ class App(QtWidgets.QMainWindow):
             issue = (error.status, str(error))
         except Exception as error:
             issue = ("检测失败", "MuMu 环境检测失败（%s）。" % type(error).__name__)
-        self.bridge.env_sig.emit((emu, game, issue))
+        if (index, directory) == (self._cfg.get("mumu_index"), self._cfg.get("mumu_dir") or None):
+            self.bridge.env_sig.emit((emu, game, issue))
 
     def _apply_env(self, emu_game):
         emu, game, issue = emu_game

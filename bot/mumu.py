@@ -1,7 +1,9 @@
 """定位 Windows 上的 MuMu 安装。目录查找不启动模拟器。"""
 
 import os
+import json
 import re
+import subprocess
 from itertools import chain
 from pathlib import Path
 
@@ -112,3 +114,54 @@ def find_mumu(preferred=None):
     except (OSError, ValueError):
         return manager, adb
     return found if found else (manager, adb)
+
+
+def installation_files(directory):
+    manager, adb = find_mumu(directory)
+    if not manager:
+        message = ("所选目录没有找到 MuMu 管理程序，请在设置中重新选择安装目录。"
+                   if directory else "未找到 MuMu，请在设置中选择安装目录。")
+        raise MuMuError(message, "未找到 MuMu")
+    if not adb:
+        raise MuMuError("MuMu 管理程序所在目录缺少 adb.exe，请在设置中核对路径。", "缺少 ADB")
+    return manager, adb
+
+
+def run_manager(manager, args, timeout, log):
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        result = subprocess.run([str(manager), *args], cwd=str(manager.parent), timeout=timeout,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags)
+    except subprocess.TimeoutExpired:
+        log("[device] MuMu 管理命令等待超时")
+        return ""
+    if result.returncode:
+        log("[device] MuMu 管理命令失败（退出代码 %d）" % result.returncode)
+        return ""
+    return result.stdout.decode("utf-8", "replace")
+
+
+def read_instances(read_command):
+    try:
+        output = read_command(["info", "-v", "all"], timeout=8)
+        listing, _ = json.JSONDecoder().raw_decode(output[output.index("{"):])
+    except (OSError, ValueError) as error:
+        raise MuMuError("无法读取 MuMu 设备列表，请确认模拟器可以正常打开。", "读取 MuMu 失败") from error
+    if listing.get("error_code") not in (None, 0, "0"):
+        raise MuMuError("MuMu 管理程序无法列出设备，错误码 %s。" % listing["error_code"], "读取 MuMu 失败")
+    devices = []
+    for key, item in listing.items():
+        if not key.isascii() or not key.isdecimal():
+            continue
+        if not isinstance(item, dict) or str(item.get("index", key)) != key:
+            raise MuMuError("MuMu 返回的设备列表格式异常。", "读取 MuMu 失败")
+        name = item.get("name")
+        devices.append((int(key), name.strip() if isinstance(name, str) else ""))
+    if not devices:
+        raise MuMuError("MuMu 没有可用设备，请打开 MuMu 多开管理确认。", "缺少 MuMu 设备")
+    return sorted(devices)
+
+
+def list_instances(directory):
+    manager, _ = installation_files(directory)
+    return read_instances(lambda args, timeout: run_manager(manager, args, timeout, lambda _: None))

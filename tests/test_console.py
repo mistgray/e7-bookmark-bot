@@ -6,12 +6,23 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from bot.mumu import MuMuError
 
 from bot.records import DataStore
 from console import launcher, run_bot
 
 
 class ConsoleTests(unittest.TestCase):
+    def test_invalid_device_configuration_does_not_open_history(self):
+        output = io.StringIO()
+        with patch("sys.argv", ["run_bot.py"]), contextlib.redirect_stdout(output), \
+             patch.object(run_bot, "open_store") as opened, \
+             patch.object(run_bot, "Device", side_effect=MuMuError(
+                 "请在助手的设置中选择刷取设备。", "请选择 MuMu 设备")):
+            self.assertEqual(run_bot.main(), 2)
+        opened.assert_not_called()
+        self.assertIn("在助手的设置中选择", output.getvalue())
+
     def test_legacy_rest_argument_is_explicitly_ignored_without_changing_core_settings(self):
         for args in ([], ['--rest-every', '20']):
             with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
