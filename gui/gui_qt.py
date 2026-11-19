@@ -1347,9 +1347,6 @@ class OnboardingDialog(QtWidgets.QDialog):
         tip.setWordWrap(True)
         tip.setStyleSheet("font-size:12px; color:#7C8494;")
         v.addWidget(tip)
-        author = QtWidgets.QLabel("e7 刷书签助手 · 作者: mistgray")
-        author.setStyleSheet("font-size:12px; color:#9AA0AC;")
-        v.addWidget(author)
         self.stack.addWidget(pg)
 
     def _browse_mumu(self):
@@ -1446,7 +1443,7 @@ class OnboardingDialog(QtWidgets.QDialog):
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    """运行设置与项目联系信息。"""
+    """运行设置与项目信息。"""
 
     def __init__(self, parent, cfg):
         super().__init__(parent)
@@ -1555,7 +1552,7 @@ class SettingsDialog(QtWidgets.QDialog):
         lay.addStretch(1)
 
         about = QtWidgets.QWidget()
-        self.tabs.addTab(about, "关于与联系")
+        self.tabs.addTab(about, "关于")
         self.about_layout = QtWidgets.QVBoxLayout(about)
         self.about_layout.setContentsMargins(0, 22, 0, 0)
         self.about_layout.setSpacing(14)
@@ -1565,23 +1562,19 @@ class SettingsDialog(QtWidgets.QDialog):
         version = QtWidgets.QLabel("当前版本  %s" % VERSION)
         version.setStyleSheet("font-size:13px; color:#697487;")
         self.about_layout.addWidget(version)
-        self.about_layout.addSpacing(12)
-        contact = QtWidgets.QLabel("联系与反馈")
-        contact.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
-        self.about_layout.addWidget(contact)
-        self.contact_label = QtWidgets.QLabel("项目反馈请使用 GitHub Issues")
-        self.contact_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        self.contact_label.setStyleSheet("font-size:14px; color:#34465A;")
-        self.about_layout.addWidget(self.contact_label)
-        self.repository_link = QtWidgets.QLabel(
+        description = QtWidgets.QLabel("用于 Windows 上的 MuMu 模拟器，支持《第七史诗》国服秘密商店刷取和历史统计。")
+        description.setWordWrap(True)
+        description.setStyleSheet("font-size:13px; color:#586679;")
+        self.about_layout.addWidget(description)
+        project_links = QtWidgets.QLabel(
             '<a href="https://github.com/mistgray/e7-bookmark-bot" style="color:#159BDD;">'
-            'GitHub · mistgray/e7-bookmark-bot</a>')
-        self.repository_link.setOpenExternalLinks(True)
-        self.repository_link.setWordWrap(True)
-        self.repository_link.setStyleSheet("font-size:13px;")
-        self.about_layout.addWidget(self.repository_link)
+            '项目主页</a>　·　'
+            '<a href="https://github.com/mistgray/e7-bookmark-bot/issues" style="color:#159BDD;">问题反馈</a>')
+        project_links.setOpenExternalLinks(True)
+        project_links.setStyleSheet("font-size:13px;")
+        self.about_layout.addWidget(project_links)
         license_url = QtCore.QUrl.fromLocalFile(str(paths.app_root() / 'third_party/README.md')).toString()
-        licenses = QtWidgets.QLabel('界面使用 Qt/PySide6（LGPLv3） · '
+        licenses = QtWidgets.QLabel('项目代码采用 MIT · 界面使用 Qt/PySide6（LGPLv3）<br>'
             '<a href="%s" style="color:#159BDD;">第三方许可与源码说明</a>' % html.escape(license_url))
         licenses.setOpenExternalLinks(True)
         licenses.setWordWrap(True)

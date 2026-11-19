@@ -49,11 +49,9 @@
 
 刷取、恢复、运势和统计的详细规则见 [机制说明](docs/behavior.md)。
 
-## 联系与反馈
+## 问题反馈
 
-项目地址：[mistgray/e7-bookmark-bot](https://github.com/mistgray/e7-bookmark-bot)。
-
-反馈问题时请附上助手版本、Windows 与 MuMu 版本、错误提示及相关日志片段。分享日志或截图前，请隐藏账号和其他个人信息。
+可在 GitHub 提交问题。请附上助手版本、Windows 与 MuMu 版本、错误提示及相关日志片段。分享日志或截图前，请隐藏账号和其他个人信息。[项目主页](https://github.com/mistgray/e7-bookmark-bot) · [问题反馈](https://github.com/mistgray/e7-bookmark-bot/issues)
 
 <details>
 <summary>从源码运行（可选）</summary>
