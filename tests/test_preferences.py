@@ -82,6 +82,31 @@ class PreferenceTests(unittest.TestCase):
         finally:
             wizard.close()
 
+    def test_onboarding_skip_advances_and_return_allows_automatic_device_selection(self):
+        directory = Path("MuMu") / "nx_main"
+        with patch.object(gui, "find_mumu", return_value=(directory / "MuMuManager.exe",
+                                                         directory / "adb.exe")):
+            wizard = gui.OnboardingDialog(None)
+            try:
+                self.assertTrue(wizard.btn_prev.isHidden())
+                wizard._go_next()
+                self.assertFalse(wizard.btn_prev.isHidden())
+                wizard._skip_paths()
+                self.assertEqual(wizard.stack.currentIndex(), 2)
+                self.assertEqual(wizard.mumu_dir_result, "")
+
+                wizard._go_prev()
+                picker = wizard.device_picker
+                picker._apply_devices(picker._revision, [(0, "MuMu安卓设备"), (1, "MuMu安卓设备-1")], "")
+                self.assertTrue(picker.choice.isEnabled())
+                picker.choice.setCurrentIndex(2)
+                wizard._go_next()
+                self.assertEqual(wizard.stack.currentIndex(), 2)
+                self.assertEqual(wizard.mumu_dir_result, str(directory))
+                self.assertEqual(wizard.mumu_index_result, 1)
+            finally:
+                wizard.close()
+
     def test_onboarding_and_settings_save_a_quoted_parent_as_the_resolved_path(self):
         with tempfile.TemporaryDirectory() as directory:
             install = Path(directory) / "MuMu" / "nx_main"

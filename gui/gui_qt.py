@@ -955,6 +955,10 @@ class MuMuDevicePicker(QtWidgets.QWidget):
         return self.choice.currentData() is not None
 
     @property
+    def directory(self):
+        return self._directory
+
+    @property
     def saved_index(self):
         if not self.devices:
             return self._preferred
@@ -1282,8 +1286,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.device_picker.changed.connect(self._sync)
         v.addWidget(self.device_picker)
         devices_hint = QtWidgets.QLabel(
-            "MuMu 刚打开时的「设备」页就是多开管理。请对照卡片左上角的编号，选择装有《第七史诗》的设备。"
-            "默认名称没有数字后缀的设备是 #0。")
+            "在 MuMu 打开后的「设备」页，对照设备编号和名称，选择装有《第七史诗》的设备。")
         devices_hint.setWordWrap(True)
         devices_hint.setStyleSheet("font-size:12px; color:#697487;")
         v.addWidget(devices_hint)
@@ -1300,7 +1303,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.btn_path_help.toggled.connect(self.path_help.setVisible)
         v.addWidget(self.path_help)
         v.addStretch(1)
-        note = QtWidgets.QLabel("也可以跳过此步，稍后在设置中填写。")
+        note = QtWidgets.QLabel("可以跳过手动路径配置，稍后返回选择设备。")
         note.setWordWrap(True)
         note.setStyleSheet("font-size:12px; color:#7C8494;")
         v.addWidget(note)
@@ -1378,25 +1381,26 @@ class OnboardingDialog(QtWidgets.QDialog):
 
     def _selected_mumu_dir(self):
         directory = normalize_mumu_path(self.ent_mumu.text())
-        manager, adb = find_mumu(directory) if directory else (None, None)
+        manager, adb = find_mumu(directory or None)
         return str(manager.parent) if adb else ""
 
     def _skip_paths(self):
-        ret = QtWidgets.QMessageBox.question(
-            self, "跳过路径配置",
-            "跳过后由助手在运行时搜索 MuMu。\n"
-            "也可以之后在设置中选择安装目录。\n\n确定跳过吗？")
-        if ret == QtWidgets.QMessageBox.Yes:
-            self._path_skipped = True
-            self._sync()
+        with QtCore.QSignalBlocker(self.ent_mumu):
+            self.ent_mumu.clear()
+        self._path_skipped = True
+        self._path_search_failed = False
+        self._sync()
+        self._go_next()
 
     def _go_next(self):
         if self.stack.currentIndex() == 1:
-            directory = "" if self._path_skipped else self._selected_mumu_dir()
-            if not (self._path_skipped or directory and self.device_picker.ready):
+            directory = self._selected_mumu_dir()
+            ready = self.device_picker.ready and directory == self.device_picker.directory
+            if not (self._path_skipped or ready):
                 return
-            self.mumu_dir_result = directory
-            self.mumu_index_result = self.device_picker.saved_index if directory else None
+            self.mumu_index_result = self.device_picker.saved_index if ready else None
+            self.mumu_dir_result = ("" if self._path_skipped and self.mumu_index_result is None
+                                    else directory)
         if self.stack.currentIndex() < self.total - 1:
             self.stack.setCurrentIndex(self.stack.currentIndex() + 1)
             self._sync()
@@ -1415,16 +1419,16 @@ class OnboardingDialog(QtWidgets.QDialog):
                                 "background:%s; border-radius:12px;" % (color, background))
             label.setStyleSheet("font-size:12px; color:%s; font-weight:%s;"
                                % (color, "600" if index == phase else "400"))
-        self.btn_prev.setEnabled(i > 0)
+        self.btn_prev.setVisible(i > 0)
         self.btn_skip.setVisible(i == 1)     # 跳过仅在路径页出现
         if i == 1:
             directory = self._selected_mumu_dir()
-            picker_directory = directory if directory and not self._path_skipped else None
+            picker_directory = directory or None
             preferred = self._saved_mumu_index if picker_directory == self._saved_mumu_dir else None
             self.device_picker.set_directory(picker_directory, preferred)
             self.btn_next.setEnabled(self._path_skipped or self.device_picker.ready)
             if self._path_skipped:
-                message, color, background = "已跳过，助手会在运行时自动搜索。", "#7C8494", "#F4F8FC"
+                message, color, background = "已跳过手动路径，可从自动搜索结果里选择刷取设备。", "#7C8494", "#F4F8FC"
             elif directory:
                 message, color, background = "已找到 MuMu 安装目录。", "#21A65A", "#EFFAF4"
             elif self._path_search_failed:
