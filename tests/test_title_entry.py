@@ -104,6 +104,41 @@ class TitleEntryTests(unittest.TestCase):
                       ImageEnhance.Brightness(self.title).enhance(1.25)):
             self.assertEqual(self.bot.classify_page(image),'title')
 
+    def test_current_title_uses_strokes_when_legacy_prompt_is_obscured_by_artwork(self):
+        with Image.open(ROOT / 'tests/fixtures/title_current_ready.png') as sample:
+            for brightness in (.65, 1, 1.12):
+                with self.subTest(brightness=brightness):
+                    frame = ImageEnhance.Brightness(sample.convert('RGB')).enhance(brightness)
+                    self.bot.v.set_frame(frame)
+                    self.assertIsNone(self.bot.v.find_template(
+                        'title_prompt', region=(510, 540, 770, 640), thresh=.88))
+                    self.assertEqual(self.bot.classify_page(), 'title')
+                    self.assertTrue(self.bot._title_features().prompt)
+
+    def test_current_title_strokes_require_both_fixed_features(self):
+        with Image.open(ROOT / 'tests/fixtures/title_current_ready.png') as sample:
+            image = sample.convert('RGB')
+        for region in ((0, 0, 180, 190), (1030, 20, 1265, 82)):
+            with self.subTest(region=region):
+                frame = image.copy()
+                frame.paste((0, 0, 0), region)
+                self.assertEqual(self.bot.classify_page(frame), 'title_wait')
+                self.assertFalse(self.bot._title_features().prompt)
+
+    def test_current_title_waits_for_bright_frame_then_clicks_once(self):
+        with Image.open(ROOT / 'tests/fixtures/title_current_dark.png') as sample:
+            dark = sample.convert('RGB')
+        with Image.open(ROOT / 'tests/fixtures/title_current_ready.png') as sample:
+            self.frame = sample.convert('RGB')
+        self.assertEqual(self.bot.classify_page(dark), 'title')
+        self.assertFalse(self.bot._title_features().prompt)
+        self.source = lambda: (dark if self.clock < 1 else self.frame).copy()
+        self.hook = lambda *args: setattr(self, 'frame', self.shop) or True
+        self.assertTrue(self.bot._tap_until_lobby())
+        self.dev.tap.assert_called_once_with(200, 660, jitter=0)
+        self.assertGreaterEqual(self.actions[0]['at'], 1)
+        self.dev.back.assert_not_called()
+
     def test_existing_shop_network_signin_and_announcement_are_not_title(self):
         for image in (self.shop,self.health,self.announcement,self.signin,self.countdown,
                       self.retry,self.disconnect,self.loading,self.popup):
