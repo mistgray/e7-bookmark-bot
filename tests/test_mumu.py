@@ -11,6 +11,25 @@ from bot.mumu import MuMuError, find_mumu
 
 
 class MuMuDirectoryTests(unittest.TestCase):
+    def test_quoted_parent_resolves_only_when_it_contains_one_installation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            first = parent / "自定义 MuMu" / "nx_main"
+            first.mkdir(parents=True)
+            for name in ("MuMuManager.exe", "adb.exe"):
+                (first / name).touch()
+            expected = (first / "MuMuManager.exe", first / "adb.exe")
+            for path in (parent, f'"{parent}"', f'“{parent}”'):
+                with self.subTest(path=path):
+                    self.assertEqual(find_mumu(path), expected)
+
+            second = parent / "MuMu 测试版" / "shell"
+            second.mkdir(parents=True)
+            for name in ("MuMuManager.exe", "adb.exe"):
+                (second / name).touch()
+            self.assertEqual(find_mumu(parent), (None, None))
+            self.assertEqual(find_mumu(first.parent), expected)
+
     def test_registered_install_wins_over_common_path_and_accepts_install_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

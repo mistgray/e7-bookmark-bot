@@ -66,6 +66,48 @@ class PreferenceTests(unittest.TestCase):
         finally:
             dialog.close()
 
+    def test_onboarding_search_failure_opens_help_available_from_button(self):
+        wizard = gui.OnboardingDialog(None)
+        try:
+            wizard._go_next()
+            self.assertTrue(wizard.path_help.isHidden())
+            wizard.btn_path_help.click()
+            self.assertFalse(wizard.path_help.isHidden())
+            wizard.btn_path_help.click()
+            with patch.object(gui, "find_mumu", return_value=(None, None)):
+                wizard._auto_find()
+            self.assertFalse(wizard.path_help.isHidden())
+            self.assertIn("自动搜索未找到", wizard.lbl_find.text())
+            self.assertFalse(wizard.btn_next.isEnabled())
+        finally:
+            wizard.close()
+
+    def test_onboarding_and_settings_save_a_quoted_parent_as_the_resolved_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            install = Path(directory) / "MuMu" / "nx_main"
+            install.mkdir(parents=True)
+            for name in ("MuMuManager.exe", "adb.exe"):
+                (install / name).touch()
+            pasted = f'“{directory}”'
+            wizard = gui.OnboardingDialog(None)
+            settings = gui.SettingsDialog(None, {"mumu_dir": str(install), "mumu_index": 1})
+            try:
+                wizard._go_next()
+                wizard.ent_mumu.setText(pasted)
+                wizard.ent_mumu.editingFinished.emit()
+                self.assertEqual(wizard.ent_mumu.text(), directory)
+                self.assertTrue(wizard.btn_next.isEnabled())
+                wizard._go_next()
+                self.assertEqual(wizard.mumu_dir_result, str(install))
+
+                settings.ent_mumu.setText(pasted)
+                settings._save()
+                self.assertEqual(settings.mumu_dir_result, str(install))
+                self.assertEqual(settings.mumu_index_result, 1)
+            finally:
+                wizard.close()
+                settings.close()
+
     def test_log_path_opens_the_displayed_directory(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(gui.paths, 'data_root', return_value=Path(directory) / '日志 & data'), \

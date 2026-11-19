@@ -2,6 +2,7 @@
 
 import os
 import re
+from itertools import chain
 from pathlib import Path
 
 
@@ -24,7 +25,7 @@ def _registered_dirs():
                         try:
                             with winreg.OpenKey(parent, winreg.EnumKey(parent, i), 0, winreg.KEY_READ | view) as item:
                                 name = str(winreg.QueryValueEx(item, "DisplayName")[0] or "")
-                                if not re.search(r"\bmumu|木木模拟器", name, re.IGNORECASE):
+                                if not re.search(r"mumu|木木模拟器", name, re.IGNORECASE):
                                     continue
                                 for field in ("InstallLocation", "DisplayIcon", "UninstallString"):
                                     try:
@@ -53,19 +54,18 @@ def _common_dirs():
             yield Path(root) / "Netease" / name
 
 
-def _candidate_dirs(preferred):
-    if preferred:
-        yield Path(os.path.expanduser(os.path.expandvars(str(preferred).strip().strip('"'))))
-        return
-    yield from _registered_dirs()
-    yield from _common_dirs()
+def normalize_mumu_path(value):
+    path = str(value or "").strip()
+    quotes = {'"': '"', "'": "'", "“": "”", "‘": "’"}
+    if len(path) >= 2 and quotes.get(path[0]) == path[-1]:
+        path = path[1:-1].strip()
+    return os.path.expanduser(os.path.expandvars(path))
 
 
-def find_mumu(preferred=None):
-    """优先使用明确选择的目录。自动模式按安装登记、常见目录的顺序查找。"""
+def _find_first_installation(folders):
     seen = set()
     missing_adb = None
-    for folder in _candidate_dirs(preferred):
+    for folder in folders:
         for candidate in (folder, folder / "nx_main", folder / "shell"):
             key = os.path.normcase(str(candidate))
             if key in seen:
@@ -86,3 +86,29 @@ def find_mumu(preferred=None):
             except (OSError, ValueError):
                 continue
     return missing_adb, None
+
+
+def find_mumu(preferred=None):
+    """自动模式优先查安装登记；手动模式还可定位所选目录下的唯一安装。"""
+    if not preferred:
+        return _find_first_installation(chain(_registered_dirs(), _common_dirs()))
+
+    folder = Path(normalize_mumu_path(preferred))
+    manager, adb = _find_first_installation((folder,))
+    if adb or not folder.is_absolute() or folder == folder.parent:
+        return manager, adb
+
+    # 只查看所选目录的一级子目录，跳过已经核对的程序目录。
+    found = None
+    try:
+        for child in folder.iterdir():
+            if child.name.lower() in ("nx_main", "shell") or not child.is_dir():
+                continue
+            pair = _find_first_installation((child,))
+            if pair[1]:
+                if found is not None:
+                    return None, None
+                found = pair
+    except (OSError, ValueError):
+        return manager, adb
+    return found if found else (manager, adb)

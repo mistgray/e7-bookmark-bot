@@ -52,7 +52,7 @@ from pathlib import Path
 from bot import paths
 from bot.bot import BookmarkBot, BotStopped, SKYSTONE_SHORTAGE_MESSAGE
 from bot.device import Device, GAME_PKG
-from bot.mumu import MuMuError, find_mumu
+from bot.mumu import MuMuError, find_mumu, normalize_mumu_path
 from bot.luck import luck, luck_single, fmt_pct
 from bot.records import APP_VERSION, open_store
 from bot.history import record_evaluation, record_stats, record_status
@@ -927,6 +927,27 @@ ONBOARD_STEPS = [
 ]
 
 
+class OnboardingImage(QtWidgets.QLabel):
+    """按展示区大小等比例缩放截图，保留标注和完整画面。"""
+
+    def __init__(self, path):
+        super().__init__()
+        self._source = QtGui.QPixmap(str(path))
+        self.setAlignment(QtCore.Qt.AlignCenter)
+        self.setMargin(6)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Ignored)
+        self.setStyleSheet("background:#F7F9FC; border:1px solid #E8EEF5; border-radius:8px;")
+        self.setPixmap(self._source)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        available = self.contentsRect().adjusted(self.margin(), self.margin(),
+                                                 -self.margin(), -self.margin()).size()
+        if not available.isEmpty() and not self._source.isNull():
+            self.setPixmap(self._source.scaled(available, QtCore.Qt.KeepAspectRatio,
+                                               QtCore.Qt.SmoothTransformation))
+
+
 class OnboardingDialog(QtWidgets.QDialog):
     """首次启动引导向导: 欢迎 → 路径配置 → 前置设置 ×5 → 结束。"""
 
@@ -936,6 +957,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.setFixedSize(860, 640)
         self.mumu_dir_result = mumu_dir
         self._path_skipped = False          # 路径页跳过标记 (跳过后允许下一步)
+        self._path_search_failed = False
         shell = QtWidgets.QHBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
@@ -1040,11 +1062,19 @@ class OnboardingDialog(QtWidgets.QDialog):
 
     def _page_welcome(self):
         pg, v = self._new_page("欢迎使用", "把重复操作，交给助手。")
-        intro = QtWidgets.QLabel("Epic Seven 国服 · 秘密商店\n"
-                                 "自动完成「刷新 → 识别 → 购买」，从这里开始设置。")
+        scope = QtWidgets.QLabel("适用范围  ·  Windows 10/11 64 位电脑 ＋ MuMu ＋《第七史诗》国服")
+        scope.setStyleSheet("font-size:13px; font-weight:600; color:#34465A; background:#EFF7FD;"
+                            "border-radius:6px; padding:10px 12px;")
+        scope.setWordWrap(True)
+        v.addWidget(scope)
+        intro = QtWidgets.QLabel("自动刷新秘密商店，识别并购买书签和奖牌。")
         intro.setStyleSheet("font-size:13px; color:#697487;")
         intro.setWordWrap(True)
         v.addWidget(intro)
+        update = QtWidgets.QLabel("如有 MuMu 或游戏更新，请先完成更新，再开始刷取。")
+        update.setWordWrap(True)
+        update.setStyleSheet("font-size:12px; font-weight:600; color:#34465A;")
+        v.addWidget(update)
         v.addSpacing(8)
         features = QtWidgets.QGridLayout()
         features.setHorizontalSpacing(24)
@@ -1053,7 +1083,7 @@ class OnboardingDialog(QtWidgets.QDialog):
                 ("一键刷取", "选好次数，即可开始"),
                 ("模拟器外部运行", "电脑端运行，通过截图与点击操作"),
                 ("掉线自动恢复", "自动处理掉线、公告与未知弹窗"),
-                ("多重识别校验", "减少画面干扰，校验当前页面"),
+                ("快速刷取", "无购买时实测平均约 3 秒一刷"),
                 ("自动启动游戏", "模拟器和游戏没开，也能开始"),
                 ("运势评价", "欧皇还是非酋，一测便知"))):
             item = QtWidgets.QVBoxLayout()
@@ -1078,8 +1108,7 @@ class OnboardingDialog(QtWidgets.QDialog):
     def _page_paths(self, mumu_dir):
         pg, v = self._new_page("路径配置", "连接 MuMu 模拟器")
         desc = QtWidgets.QLabel(
-            "可以自动搜索，也可以选择 MuMu 的安装目录。\n"
-            "助手会检查管理程序和 adb.exe 是否齐全。")
+            "先试试自动搜索，也可以浏览或粘贴 MuMu 的安装路径。")
         desc.setStyleSheet("font-size:13px; color:#697487;")
         desc.setWordWrap(True)
         v.addWidget(desc)
@@ -1089,9 +1118,11 @@ class OnboardingDialog(QtWidgets.QDialog):
         v.addWidget(field_title)
         row = QtWidgets.QHBoxLayout()
         self.ent_mumu = QtWidgets.QLineEdit(mumu_dir)
-        self.ent_mumu.setPlaceholderText(r"例如：E:\Program Files\Netease\MuMu\nx_main")
+        self.ent_mumu.setPlaceholderText(r"例如：E:\Program Files\Netease\MuMu")
         self.ent_mumu.setFixedHeight(42)
-        self.ent_mumu.textChanged.connect(lambda _: self._sync())
+        self.ent_mumu.textChanged.connect(self._path_edited)
+        self.ent_mumu.editingFinished.connect(
+            lambda: self.ent_mumu.setText(normalize_mumu_path(self.ent_mumu.text())))
         row.addWidget(self.ent_mumu, 1)
         b_browse = FeedbackButton("浏览")
         b_browse.setObjectName("flat")
@@ -1108,14 +1139,31 @@ class OnboardingDialog(QtWidgets.QDialog):
         b_auto.clicked.connect(self._auto_find)
         row2.addWidget(b_auto)
         row2.addStretch(1)
+        self.btn_path_help = FeedbackButton("找不到路径？")
+        self.btn_path_help.setObjectName("ghost")
+        self.btn_path_help.setFixedSize(112, 38)
+        self.btn_path_help.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_path_help.setCheckable(True)
+        row2.addWidget(self.btn_path_help)
         v.addLayout(row2)
         self.lbl_find = QtWidgets.QLabel("")
         self.lbl_find.setWordWrap(True)
         self.lbl_find.setMinimumHeight(46)
         v.addWidget(self.lbl_find)
+        self.path_help = QtWidgets.QLabel(
+            "如何手动找到 MuMu？\n"
+            "1. 在 Windows 开始菜单搜索 MuMu，右键选择「打开文件位置」。"
+            "如果打开的是快捷方式所在文件夹，再右键 MuMu 快捷方式，选择「打开文件所在的位置」。\n"
+            "2. 复制资源管理器地址栏的完整路径，粘贴到上方。")
+        self.path_help.setWordWrap(True)
+        self.path_help.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.path_help.setStyleSheet("font-size:12px; color:#586679; background:#F4F8FC;"
+                                     "border-radius:6px; padding:10px 12px;")
+        self.path_help.hide()
+        self.btn_path_help.toggled.connect(self.path_help.setVisible)
+        v.addWidget(self.path_help)
         v.addStretch(1)
-        note = QtWidgets.QLabel("找不到安装位置？可先尝试自动搜索。\n"
-                                "也可以跳过此步，由助手在运行时搜索。")
+        note = QtWidgets.QLabel("也可以跳过此步，稍后在设置中填写。")
         note.setWordWrap(True)
         note.setStyleSheet("font-size:12px; color:#7C8494;")
         v.addWidget(note)
@@ -1130,16 +1178,7 @@ class OnboardingDialog(QtWidgets.QDialog):
         row.addWidget(tag)
         row.addStretch(1)
         v.addLayout(row)
-        img = QtWidgets.QLabel()
-        img.setAlignment(QtCore.Qt.AlignCenter)
-        img.setStyleSheet("background:#F7F9FC; border:1px solid #E8EEF5;"
-                          "border-radius:8px; padding:8px;")
-        img.setMinimumHeight(0)
-        img.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
-        pm = QtGui.QPixmap(str(paths.resource_root() / "gui" / fname))
-        if not pm.isNull():
-            img.setPixmap(pm.scaled(570, 310, QtCore.Qt.KeepAspectRatio,
-                                    QtCore.Qt.SmoothTransformation))
+        img = OnboardingImage(paths.resource_root() / "gui" / fname)
         v.addWidget(img, 1)
         cap = QtWidgets.QLabel(text)
         cap.setStyleSheet("font-size:13px; color:#586679;")
@@ -1185,19 +1224,28 @@ class OnboardingDialog(QtWidgets.QDialog):
         manager, adb = find_mumu()
         if manager and adb:
             self._path_skipped = False
+            self._path_search_failed = False
             self.ent_mumu.setText(str(manager.parent))
-            self._sync()
         else:
-            self.lbl_find.setText("未找到可用的 MuMu 安装，请手动浏览选择。")
+            self._path_skipped = False
+            self._path_search_failed = True
+            self.btn_path_help.setChecked(True)
+        self._sync()
+
+    def _path_edited(self):
+        self._path_skipped = False
+        self._path_search_failed = False
+        self._sync()
 
     def _go_prev(self):
         i = self.stack.currentIndex() - 1
         self.stack.setCurrentIndex(max(0, i))
         self._sync()
 
-    def _mumu_valid(self):
-        d = self.ent_mumu.text().strip()
-        return bool(d) and all(find_mumu(d))
+    def _selected_mumu_dir(self):
+        directory = normalize_mumu_path(self.ent_mumu.text())
+        manager, adb = find_mumu(directory) if directory else (None, None)
+        return str(manager.parent) if adb else ""
 
     def _skip_paths(self):
         ret = QtWidgets.QMessageBox.question(
@@ -1209,13 +1257,15 @@ class OnboardingDialog(QtWidgets.QDialog):
             self._sync()
 
     def _go_next(self):
-        if self.stack.currentIndex() == 1 and not (self._mumu_valid() or self._path_skipped):
-            return                          # 路径页未通过校验且未跳过: 不可前进
+        if self.stack.currentIndex() == 1:
+            directory = "" if self._path_skipped else self._selected_mumu_dir()
+            if not (directory or self._path_skipped):
+                return
+            self.mumu_dir_result = directory
         if self.stack.currentIndex() < self.total - 1:
             self.stack.setCurrentIndex(self.stack.currentIndex() + 1)
             self._sync()
         else:
-            self.mumu_dir_result = self.ent_mumu.text().strip()
             self.accept()
 
     def _sync(self):
@@ -1233,20 +1283,22 @@ class OnboardingDialog(QtWidgets.QDialog):
         self.btn_prev.setEnabled(i > 0)
         self.btn_skip.setVisible(i == 1)     # 跳过仅在路径页出现
         if i == 1:
-            ok = self._mumu_valid() or self._path_skipped
-            self.btn_next.setEnabled(ok)
+            directory = self._selected_mumu_dir()
+            self.btn_next.setEnabled(bool(directory) or self._path_skipped)
             if self._path_skipped:
-                self.lbl_find.setText("已选择跳过 (启动时自动搜索路径)")
-                self.lbl_find.setStyleSheet("font-size:12px; color:#7C8494; background:#F4F8FC;"
-                                           "border-radius:6px; padding:10px 12px;")
+                message, color, background = "已跳过，助手会在运行时自动搜索。", "#7C8494", "#F4F8FC"
+            elif directory:
+                message, color, background = "已找到 MuMu 安装目录。", "#21A65A", "#EFFAF4"
+            elif self._path_search_failed:
+                message, color, background = "自动搜索未找到 MuMu，请按下方步骤手动查找。", "#D64553", "#FFF3F4"
+            elif self.ent_mumu.text().strip():
+                message = "未定位到 MuMu，请选择更具体的安装目录。"
+                color, background = "#D64553", "#FFF3F4"
             else:
-                ok_s = self._mumu_valid()
-                self.lbl_find.setText("已找到 MuMu 管理程序和 adb.exe" if ok_s
-                                      else "请选择包含 MuMu 管理程序和 adb.exe 的安装目录。")
-                self.lbl_find.setStyleSheet("font-size:12px; color:%s; background:%s;"
-                                           "border-radius:6px; padding:10px 12px;"
-                                           % ("#21A65A" if ok_s else "#D64553",
-                                              "#EFFAF4" if ok_s else "#FFF3F4"))
+                message, color, background = "请选择 MuMu 安装目录。", "#7C8494", "#F4F8FC"
+            self.lbl_find.setText(message)
+            self.lbl_find.setStyleSheet("font-size:12px; color:%s; background:%s;"
+                                        "border-radius:6px; padding:10px 12px;" % (color, background))
         else:
             self.btn_next.setEnabled(True)
         self.btn_next.setText("完成" if i == self.total - 1 else "开始设置" if i == 0 else "下一步")
@@ -1261,6 +1313,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.setFixedSize(560, 585)
         self.mumu_dir_result = cfg.get("mumu_dir", "")
         self.mumu_index_result = cfg.get("mumu_index")
+        self._checked_dir = None
         self.auto_compact_result = bool(cfg.get("auto_compact"))
         self.start_compact_result = bool(cfg.get("start_compact"))
         self.show_luck_pct_result = bool(cfg.get("show_luck_pct", False))
@@ -1282,8 +1335,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s1 = QtWidgets.QLabel("MuMu 路径")
         s1.setStyleSheet("font-size:15px; font-weight:600; color:#1A1F2B;")
         lay.addWidget(s1)
-        desc = QtWidgets.QLabel(
-            "选择 MuMu 安装目录，也可以直接选择 nx_main 文件夹。")
+        desc = QtWidgets.QLabel("选择或粘贴 MuMu 安装路径。")
         desc.setStyleSheet("font-size:12px; color:#7C8494;")
         lay.addWidget(desc)
         row = QtWidgets.QHBoxLayout()
@@ -1307,10 +1359,12 @@ class SettingsDialog(QtWidgets.QDialog):
         self.lbl_state.setStyleSheet("font-size:11px; color:#9AA0AC;")
         lay.addWidget(self.lbl_state)
         self.ent_mumu.textChanged.connect(self._check)
-        self._check()
+        self.ent_mumu.editingFinished.connect(
+            lambda: self.ent_mumu.setText(normalize_mumu_path(self.ent_mumu.text())))
 
         instance_row = QtWidgets.QHBoxLayout()
-        instance_row.addWidget(QtWidgets.QLabel("实例编号"))
+        instance_label = QtWidgets.QLabel("多开编号（可选）")
+        instance_row.addWidget(instance_label)
         initial = self.mumu_index_result
         self.ent_instance = QtWidgets.QLineEdit(str(initial) if type(initial) is int else "")
         validator = QtGui.QIntValidator(0, 2147483647, self.ent_instance)
@@ -1318,12 +1372,14 @@ class SettingsDialog(QtWidgets.QDialog):
         locale.setNumberOptions(QtCore.QLocale.RejectGroupSeparator)
         validator.setLocale(locale)
         self.ent_instance.setValidator(validator)
-        self.ent_instance.setPlaceholderText("留空时自动选择唯一实例")
-        self.ent_instance.setToolTip("多开时请填写要刷取的 MuMu 实例编号。")
+        self.ent_instance.setPlaceholderText("仅多开时填写，单开留空")
+        instance_tip = "在 MuMu 多开管理中查看要控制的模拟器编号。只有一个模拟器时，助手会自动选中。"
+        instance_label.setToolTip(instance_tip)
+        self.ent_instance.setToolTip(instance_tip)
         self.ent_instance.setFixedHeight(34)
         instance_row.addWidget(self.ent_instance, 1)
         lay.addLayout(instance_row)
-        self.ent_mumu.textChanged.connect(self.ent_instance.clear)
+        self._check()
 
         lay.addSpacing(6)
         s2 = QtWidgets.QLabel("运行与显示")
@@ -1422,15 +1478,20 @@ class SettingsDialog(QtWidgets.QDialog):
         shell.addLayout(btns)
 
     def _check(self):
-        d = self.ent_mumu.text().strip()
-        if not d:
-            self.lbl_state.setText("留空 = 自动搜索")
+        directory = normalize_mumu_path(self.ent_mumu.text())
+        manager, adb = find_mumu(directory) if directory else (None, None)
+        selected = str(manager.parent) if adb else directory
+        if self._checked_dir is not None and self._checked_dir != selected:
+            self.ent_instance.clear()
+        self._checked_dir = selected
+        if not directory:
+            self.lbl_state.setText("留空时自动搜索")
             self.lbl_state.setStyleSheet("font-size:11px; color:#9AA0AC;")
-        elif all(find_mumu(d)):
-            self.lbl_state.setText("已找到 MuMu 管理程序和 adb.exe")
+        elif adb:
+            self.lbl_state.setText("已找到 MuMu 安装目录。")
             self.lbl_state.setStyleSheet("font-size:11px; color:#21A65A;")
         else:
-            self.lbl_state.setText("目录中缺少 MuMu 管理程序或 adb.exe")
+            self.lbl_state.setText("未定位到 MuMu，请选择更具体的安装目录。")
             self.lbl_state.setStyleSheet("font-size:11px; color:#D64553;")
 
     def _browse(self):
@@ -1458,17 +1519,17 @@ class SettingsDialog(QtWidgets.QDialog):
             QtWidgets.QMessageBox.warning(self, "打开日志文件夹", "无法打开日志文件夹，请手动访问上方路径。")
 
     def _save(self):
-        directory = self.ent_mumu.text().strip()
+        directory = normalize_mumu_path(self.ent_mumu.text())
         index = self.ent_instance.text().strip()
-        if index:
-            if not self.ent_instance.hasAcceptableInput():
-                QtWidgets.QMessageBox.warning(self, "实例编号", "请输入有效的 MuMu 实例编号。")
-                return
-            manager, adb = find_mumu(directory or None)
-            if not (manager and adb):
-                QtWidgets.QMessageBox.warning(self, "MuMu 路径", "请先选择可用的 MuMu 安装目录。")
-                return
+        if index and not self.ent_instance.hasAcceptableInput():
+            QtWidgets.QMessageBox.warning(self, "多开编号", "请输入有效的 MuMu 多开编号。")
+            return
+        manager, adb = find_mumu(directory or None) if directory or index else (None, None)
+        if adb:
             directory = str(manager.parent)
+        elif index:
+            QtWidgets.QMessageBox.warning(self, "MuMu 路径", "请先选择可用的 MuMu 安装目录。")
+            return
         self.mumu_dir_result = directory
         self.mumu_index_result = int(index) if index else None
         self.auto_compact_result = self.var_auto_compact.isChecked()
@@ -2095,8 +2156,11 @@ class App(QtWidgets.QMainWindow):
         dlg = OnboardingDialog(self, self._cfg.get("mumu_dir", ""))
         dlg.exec()
         if dlg.result():
-            if self._cfg.get("mumu_dir", "") != dlg.mumu_dir_result:
-                self._cfg.pop("mumu_index", None)
+            previous_directory = self._cfg.get("mumu_dir") or ""
+            if self._cfg.get("mumu_index") is not None and previous_directory != dlg.mumu_dir_result:
+                manager, adb = find_mumu(previous_directory) if previous_directory else (None, None)
+                if not adb or str(manager.parent) != dlg.mumu_dir_result:
+                    self._cfg.pop("mumu_index", None)
             self._cfg.update({"onboarded": True, "mumu_dir": dlg.mumu_dir_result})
             save_config(self._cfg)
             self._append_log("[ok] 引导完成, 配置已保存。可随时展开「调试选项」重新阅读。")
