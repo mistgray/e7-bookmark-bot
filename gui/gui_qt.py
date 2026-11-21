@@ -1385,6 +1385,15 @@ class OnboardingDialog(QtWidgets.QDialog):
         return str(manager.parent) if adb else ""
 
     def _skip_paths(self):
+        answer = QtWidgets.QMessageBox.question(
+            self, "跳过路径配置",
+            "跳过手动配置后，助手会自动搜索 MuMu。\n"
+            "你可以返回这一页选择刷取设备。\n\n确定跳过吗？",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
         with QtCore.QSignalBlocker(self.ent_mumu):
             self.ent_mumu.clear()
         self._path_skipped = True

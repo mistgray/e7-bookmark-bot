@@ -91,7 +91,13 @@ class PreferenceTests(unittest.TestCase):
                 self.assertTrue(wizard.btn_prev.isHidden())
                 wizard._go_next()
                 self.assertFalse(wizard.btn_prev.isHidden())
-                wizard._skip_paths()
+                wizard.ent_mumu.setText(str(directory))
+                with patch.object(QtWidgets.QMessageBox, "question",
+                                  side_effect=[QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.Yes]):
+                    wizard.btn_skip.click()
+                    self.assertEqual(wizard.stack.currentIndex(), 1)
+                    self.assertEqual(wizard.ent_mumu.text(), str(directory))
+                    wizard.btn_skip.click()
                 self.assertEqual(wizard.stack.currentIndex(), 2)
                 self.assertEqual(wizard.mumu_dir_result, "")
 
