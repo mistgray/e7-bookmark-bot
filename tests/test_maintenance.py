@@ -33,7 +33,9 @@ class MaintenanceTests(unittest.TestCase):
             self.assertFalse((destination / "config.json").exists())
 
     def test_isolated_environment_overrides_live_paths_without_changing_the_parent(self):
-        with patch.dict(os.environ, {"E7_HELPER_DATA_DIR": "live-data", "PYTHONPATH": "local-tools"}):
+        # Windows 在恢复真实环境变量时会丢弃空值，测试只替换读取到的映射。
+        live_environment = dict(os.environ, E7_HELPER_DATA_DIR="live-data", PYTHONPATH="local-tools")
+        with patch.object(os, "environ", live_environment):
             env = maintenance.isolated_environment(Path("isolated"))
             self.assertEqual(env["E7_HELPER_DATA_DIR"], str(Path("isolated/test-data")))
             self.assertEqual(env["QT_QPA_PLATFORM"], "offscreen")
