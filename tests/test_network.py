@@ -278,7 +278,8 @@ class NetworkTests(unittest.TestCase):
             self.frame = self.shop
             return True
         self.bot.return_to_lobby = Mock(side_effect=fallback)
-        self.assertTrue(self.bot.ensure_ready())
+        with patch('bot.bot.time.sleep', side_effect=self.bot._pause):
+            self.assertTrue(self.bot.ensure_ready())
         self.bot.return_to_lobby.assert_called_once_with()
         self.dev.tap.assert_not_called()
 

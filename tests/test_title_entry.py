@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from PIL import Image, ImageEnhance
 
 from bot.bot import BookmarkBot, BotStopped, ANNOUNCE, SHOP_MARKS, REFRESH_POPUP
+from bot.title import ResourcePatchUnavailable
 from bot.vision import rgb
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +85,66 @@ class TitleEntryTests(unittest.TestCase):
     def ordinary_entry(self,kind,position):
         self.frame = self.popup if self.actions[-1]['page']=='title' else self.shop
         return True
+
+    def patch_frame(self, *features, shift=(0, 0)):
+        positions = {'title': (574, 131), 'cancel': (485, 533), 'proceed': (748, 533),
+                     'downloading': (541, 605), 'applying': (557, 605)}
+        frame = self.title.copy()
+        for feature in features:
+            x, y = positions[feature]
+            path = ROOT / 'bot/templates' / ('patch_' + feature + '.png')
+            with Image.open(path) as template:
+                frame.paste(template.convert('RGB'), (x + shift[0], y + shift[1]))
+        return frame
+
+    def test_patch_takes_priority_over_title_and_requires_both_buttons(self):
+        partial = self.patch_frame('title', 'proceed')
+        self.assertEqual(self.bot.classify_page(partial), 'patch_wait')
+        complete = self.patch_frame('title', 'cancel', 'proceed', shift=(8, 6))
+        darker = ImageEnhance.Brightness(complete).enhance(.7)
+        self.assertEqual(self.bot.classify_page(darker), 'patch_confirm')
+        for feature, page in (('downloading', 'patch_download'), ('applying', 'patch_install')):
+            self.assertEqual(self.bot.classify_page(self.patch_frame(feature)), page)
+        self.assertEqual(self.bot.classify_page(self.title), 'title')
+
+    def test_boot_handles_patch_then_waits_through_both_progress_pages(self):
+        popup = self.patch_frame('title', 'cancel', 'proceed')
+        download = self.patch_frame('downloading')
+        apply = self.patch_frame('applying')
+        self.assertEqual(self.bot.classify_page(popup), 'patch_confirm')
+        self.assertEqual(self.bot._return_state(), 'recover')
+
+        def source():
+            if not self.actions:
+                return popup.copy()
+            if self.clock < 1:
+                return download.copy()
+            if self.clock < 2:
+                return apply.copy()
+            if self.clock < 3:
+                return self.popup.copy()
+            return (self.title if len(self.actions) == 1 else self.shop).copy()
+
+        self.source = source
+        self.assertTrue(self.bot._wait_game_boot())
+        self.assertEqual([(a['page'], a['position']) for a in self.actions],
+                         [('patch_confirm', (772, 545)), ('title', (200, 660))])
+        self.dev.back.assert_not_called()
+
+    def test_stuck_patch_fails_without_generic_navigation(self):
+        self.frame = self.patch_frame('title', 'cancel', 'proceed')
+        self.bot.snap()
+        with self.assertRaisesRegex(ResourcePatchUnavailable, '仍未开始'):
+            self.bot._wait_resource_patch('patch_confirm', timeout=10)
+        self.assertEqual([action['position'] for action in self.actions], [(772, 545)] * 2)
+        self.dev.back.assert_not_called()
+
+    def test_stuck_download_waits_until_patch_timeout_without_clicking(self):
+        self.frame = self.patch_frame('downloading')
+        self.bot.snap()
+        with self.assertRaisesRegex(ResourcePatchUnavailable, '等待游戏补丁超时'):
+            self.bot._wait_resource_patch('patch_download', timeout=1)
+        self.assertEqual(self.actions, [])
 
     def test_any_two_features_identify_page_including_prompt_dark_phase(self):
         for missing in ((),('age',),('control',),('prompt',)):
@@ -231,8 +292,17 @@ class TitleEntryTests(unittest.TestCase):
         self.dev.back.assert_not_called()
 
     def test_unchanged_corner_inputs_stay_spaced_without_early_restarting(self):
+        classify = self.bot.classify_page
+        self.assertEqual(classify(self.popup), 'unknown')
+        self.source = lambda: self.frame
         self.hook = lambda kind,position:setattr(self,'frame',self.popup) or True
-        self.assertFalse(self.bot._tap_until_lobby(timeout=35))
+
+        def classify_static_popup():
+            # 此用例的弹窗画面始终相同，复用已核对的识别结果，继续验证完整的动作间隔。
+            return 'unknown' if self.bot.v.img is self.popup else classify()
+
+        with patch.object(self.bot, 'classify_page', side_effect=classify_static_popup):
+            self.assertFalse(self.bot._tap_until_lobby(timeout=35))
         times = [a['at'] for a in self.actions if a['page']=='unknown']
         gaps = [b-a for a,b in zip(times,times[1:])]
         self.assertTrue(gaps and all(g >= 5 for g in gaps))

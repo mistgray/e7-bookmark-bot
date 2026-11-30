@@ -4,7 +4,7 @@
 
 自动刷新秘密商店，购买誓约书签、神秘奖牌，并记录刷取结果与运势。
 
-目前处于小范围试用阶段。
+目前处于小范围试用阶段。[下载 Windows 使用包](https://github.com/mistgray/e7-bookmark-bot/releases)
 
 ## 使用前准备
 

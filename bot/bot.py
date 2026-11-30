@@ -40,7 +40,7 @@ from .purchase import PurchaseEvidence
 from .timing import RunTiming, measured, stage as timing_stage
 from .waiting import ResponseWait
 from .network import detect_network_prompt, NetworkRestart, NetworkUnavailable
-from .title import detect_title
+from .title import detect_resource_patch, detect_title, ResourcePatchUnavailable
 from .diagnostics import Diagnostics, IncidentSnapshot
 from .items import FRIEND_TARGET, FRIEND_AMOUNT, FRIEND_PRICE
 
@@ -77,11 +77,14 @@ HEALTH = "cmp_健康忠告"
 DAILY_SIGNIN = "cmp_每日签到"
 COLLAB_SIGNIN = "cmp_联动签到"
 NETWORK_PAGES = ('disconnect', 'network_retry', 'network_wait', 'network_loading')
+PATCH_PAGES = ('patch_confirm', 'patch_wait', 'patch_download', 'patch_install')
 PAGE_LABELS = {
     'signin': '每日签到', 'announce': '公告', 'shop': '秘密商店', 'lobby': '大厅',
     'health': '健康游戏忠告', 'startup': '游戏启动画面', 'white': '白屏或白色过渡画面',
     'title': '点击开始界面',
     'title_wait': '开始界面特征尚未完整，等待轻触提示',
+    'patch_confirm': '更新补丁确认窗口', 'patch_wait': '等待补丁窗口按钮显示完整',
+    'patch_download': '正在下载游戏资源', 'patch_install': '正在安装游戏补丁',
     'black': '黑色空画面，等待有效画面',
     'disconnect': '服务器连接中断提示', 'network_retry': '可点击的网络重试提示',
     'network_wait': '网络重连倒计时或等待提示', 'network_loading': '网络加载画面',
@@ -575,6 +578,7 @@ class BookmarkBot:
           network_retry / network_wait / network_loading  可重试、倒计时及加载
           shop        无遮挡秘密商店 (标题与刷新锚点同时匹配，无购买/刷新候选弹窗)
           lobby       大厅
+          patch_*     小更新确认及下载、安装状态 (优先于开始界面特征)
           health      健康忠告 (白屏黑字, 结构判定, 含淡入淡出中间态)
           white       其它白色画面 (白色加载页/白闪: 动作=等待)
           startup     Android 游戏启动图标 (等待启动引导)
@@ -603,6 +607,9 @@ class BookmarkBot:
             return "shop"
         if self.in_lobby():
             return "lobby"
+        patch = detect_resource_patch(self.v.img)
+        if patch is not None:
+            return patch.page
         if self._on_health_notice():
             return "health"
         if self._is_white_frame():
@@ -752,16 +759,17 @@ class BookmarkBot:
             self.log("[nav] %s：%s" % (stage, PAGE_LABELS[page]))
         return page
 
-    def _nav_input(self, message, key=None):
+    def _nav_input(self, message, key=None, *, position=None):
         """记录导航意图和最近动作，输入后作废旧帧；结果由后续新图确认。"""
         self._check_stop()
         if self.v.img is None:
             return False
-        position = self.p['xy'][key] if key is not None else None
+        if position is None and key is not None:
+            position = self.p['xy'][key]
         self.log("[nav] " + message)
         self._last_action = {'point': key or '系统返回', 'position': position,
                              'purpose': message, 'at': now()}
-        sent = self.dev.back() if key is None else self.dev.tap(*position, jitter=0)
+        sent = self.dev.back() if position is None else self.dev.tap(*position, jitter=0)
         self._previous_frame = (self.v.img, self._frame_at)
         self.v.clear_frame()
         self._last_region = None
@@ -787,7 +795,7 @@ class BookmarkBot:
         if page in ('white', 'black'):
             self._pause(1.0)
             return 'wait'
-        if page in ('announce', 'health', 'startup', 'title', 'title_wait'):
+        if page in ('announce', 'health', 'startup', 'title', 'title_wait') + PATCH_PAGES:
             self.log("[nav] 转入游戏启动与公告恢复流程")
             return 'recover'
         if page == 'lobby':
@@ -994,7 +1002,7 @@ class BookmarkBot:
                 self._network_step(recovering=True)
                 self._pause(.2)
                 continue
-            if page in ('signin', 'title', 'title_wait'):
+            if page in ('signin', 'title', 'title_wait') + PATCH_PAGES:
                 return True             # 交给进入大厅阶段按页面处理，不执行未知补点
             if page == "announce":
                 if not logged:
@@ -1022,6 +1030,38 @@ class BookmarkBot:
         self.save_anomaly("wait_announcement_timeout")
         return False
 
+    def _wait_resource_patch(self, page, timeout=300):
+        """补丁期间只处理明确确认和网络提示，等新画面恢复后交回启动流程。"""
+        deadline = time.monotonic() + timeout
+        next_click = 0.
+        attempts = 0
+        ready_streak = 0
+        self._nav_pages.pop('游戏补丁', None)
+        while time.monotonic() < deadline:
+            self._check_stop()
+            if page == 'patch_confirm' and time.monotonic() >= next_click:
+                if attempts >= 2:
+                    raise ResourcePatchUnavailable("游戏补丁仍未开始，请在 MuMu 中检查更新窗口。")
+                patch = detect_resource_patch(self.v.img)
+                if patch is not None and patch.action is not None:
+                    self._nav_input("检测到游戏补丁，点击「进行」", '补丁_进行', position=patch.action)
+                    attempts += 1
+                    next_click = time.monotonic() + 3
+            elif page in NETWORK_PAGES:
+                self._network_step(recovering=True)
+
+            if page in ('title', 'announce', 'health', 'startup', 'signin', 'lobby', 'shop'):
+                ready_streak += 1
+                if ready_streak >= 2:
+                    self.log("[boot] 已离开补丁界面，继续游戏启动流程")
+                    return
+            else:
+                ready_streak = 0
+            self._pause(.35)
+            self.snap()
+            page = self._nav_page('游戏补丁')
+        raise ResourcePatchUnavailable("等待游戏补丁超时，请在 MuMu 中检查更新是否完成。")
+
     def _tap_until_lobby(self, timeout=150):
         """开始提示就绪后点击；未知窗口用左下角，返回仅用于公告和签到。"""
         deadline = time.time() + timeout
@@ -1043,6 +1083,13 @@ class BookmarkBot:
             current_time = time.monotonic()
             if page != 'unknown':
                 unknown_since = None
+            if page in PATCH_PAGES:
+                self._wait_resource_patch(page)
+                deadline = time.time() + timeout
+                prompt_wait_logged = False
+                start_attempts = 0
+                last_start = None
+                continue
             if page == 'signin':
                 if self._close_daily_signin():
                     signin_returns += 1
@@ -1171,7 +1218,7 @@ class BookmarkBot:
                 if self._wait_announcement(timeout=60):
                     break                   # 公告已出现 (或画面已自行推进) → 恢复阶段
                 continue
-            if page in ("announce", "signin", "title", "title_wait"):
+            if page in ("announce", "signin", "title", "title_wait") + PATCH_PAGES:
                 seen_notice = True
                 break                       # 公告或签到出现 → 进入恢复阶段
             self._pause(0.5)                # white/unknown: 闪屏/加载中, 暂无可识别界面
@@ -1243,6 +1290,10 @@ class BookmarkBot:
                 self.log("[boot] 游戏仍在启动，进入启动引导等待")
                 self._wait_game_boot(timeout=60)
                 self.snap()
+                continue
+            if page in PATCH_PAGES:
+                self._wait_resource_patch(page)
+                deadline = time.time() + self.cfg["soft_recover_deadline"]
                 continue
             if page in ('announce', 'title', 'title_wait'):
                 self.log("[boot] 检测到%s，继续进入大厅" % PAGE_LABELS[page])
@@ -1822,7 +1873,7 @@ class BookmarkBot:
                             self.scan_and_buy()
                     if not self.shop_ready():
                         raise ScanIncomplete("扫描结束时商店页面未就绪")
-                except (PurchaseUnconfirmed, NetworkUnavailable):
+                except (PurchaseUnconfirmed, NetworkUnavailable, ResourcePatchUnavailable):
                     raise
                 except NetworkRestart as error:
                     if self._fast is not None:
@@ -1916,6 +1967,9 @@ class BookmarkBot:
             self.end_reason = str(error)
             self.log("[X] " + self.end_reason)
             self.save_anomaly("network_unavailable")
+        except ResourcePatchUnavailable as error:
+            self.end_reason = str(error)
+            self.log("[X] " + self.end_reason)
         except PurchaseUnconfirmed as error:
             self.end_reason = str(error)
             self.log("[X] " + self.end_reason)

@@ -211,7 +211,9 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(self.dev.tap.call_count,1)
 
     def test_unknown_static_page_keeps_bounded_generic_fallback(self):
-        self.assertFalse(self.bot.return_to_lobby(timeout=80))
+        self.assertEqual(self.bot.classify_page(self.unknown), 'unknown')
+        with patch.object(self.bot, 'classify_page', return_value='unknown'):
+            self.assertFalse(self.bot.return_to_lobby(timeout=80))
         self.assertEqual(self.dev.tap.call_count,3)
         self.assertGreater(self.dev.back.call_count,0)
         self.assertTrue(any('系统返回' in line for line in self.logs))

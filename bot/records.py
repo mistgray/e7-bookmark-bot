@@ -16,7 +16,7 @@ from pathlib import Path
 from . import paths
 from .luck import luck, luck_single
 
-APP_VERSION = "v3.15.1"
+APP_VERSION = "v3.15.2"
 LUCK_VERSION = "sample-adjusted-binomial-v1"
 
 
